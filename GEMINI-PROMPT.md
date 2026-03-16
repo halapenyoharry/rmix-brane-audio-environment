@@ -1,26 +1,25 @@
-# Gemini Prompt: rmix-BAE Phase 2+ Implementation
+# Gemini Prompt: rmix-BAE - Unified Schema Implementation
 
 **Copy this entire prompt to Gemini to continue development**
 
 ---
 
-## Context: What You're Working On
+## Project Context
 
 You're implementing **rmix-BAE (Brane Audio Environment)** - a web-based audio processor that uses actual 2D membrane physics for sound transformation. This isn't a traditional reverb plugin - it physically models sound propagation through a membrane using wave equations.
 
-**Project Philosophy**: Reduce abstraction layers. Simulate real physics, not DSP tricks.
+**Project Philosophy**: Reduce abstraction layers. The session file is the single source of truth. The UI is a reflection of the data, not the other way around.
 
 ---
 
 ## Current Status
 
-**Phase 1**: ✅ COMPLETE (just finished)
-- Removed all JACK/WebSocket legacy code
-- Cleaned up for pure browser-native audio
-- Created modular `src/` directory structure
-- All existing features still work (tab capture, file loading, demo loops, membrane physics)
+**Previous Work**:
+- ✅ **Phase 1 (Legacy Cleanup)**: The old `brane-with-collectors-websocket.html` and `tiles-config.json` system has been deprecated and archived. The project has been cleaned to focus on a new, schema-driven architecture.
+- ✅ **Architecture Defined**: A new "Unified Parameter Schema v1.1" has been designed. This is the master plan for the entire application. All state is defined in a `default-session.json` file.
+- ✅ **Initial Modules**: Some foundational JavaScript modules (like `AudioFileManager.js`) have been created in the `src/` directory as part of the transition.
 
-**Your Task**: Implement Phase 2, 3, 4, 5 following detailed implementation guides
+**Your Task**: Implement the full Unified Schema system. This involves creating a series of controllers and parsers that bring the `default-session.json` file to life.
 
 ---
 
