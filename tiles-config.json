@@ -5,7 +5,7 @@
       "type": "toggle",
       "width": 60,
       "height": 60,
-      "action": "captureTab",
+      "action": "captureTabAudio",
       "color": "#00ffff",
       "icon": "🎵"
     },

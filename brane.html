@@ -1350,10 +1350,16 @@
             button.appendChild(canvas);
             button.waveformCanvas = canvas;
 
-            button.addEventListener('click', () => {
+            button.addEventListener('click', async () => {
                 // Dynamic dispatch if function exists on window
                 if (typeof window[tileData.action] === 'function') {
-                    window[tileData.action]();
+                    try {
+                        await window[tileData.action]();
+                    } catch (err) {
+                        console.error(`Tile action '${tileData.action}' threw:`, err);
+                    }
+                } else {
+                    console.warn(`Tile action '${tileData.action}' not found on window`);
                 }
 
                 updateToggleStates();
@@ -1415,6 +1421,7 @@
             }
 
             button.addEventListener('click', async () => {
+                console.log(`Button tile clicked: ${tileData.action}`);
                 if (tileData.action === 'selectFile' || tileData.action === 'loadFile') {
                     sourceManager.selectFile();
                 } else if (tileData.action === 'playLoop') {
@@ -1837,8 +1844,7 @@
         function getToggleState(action) {
             const audioState = sourceManager ? sourceManager.getAudioState() : {};
             if (action === 'toggleDemo') return audioState.demoMode || false;
-            if (action === 'captureTabAudio') return audioState.tabAudioActive || false;
-            if (action === 'captureTab') return audioState.tabAudioActive || false;  // legacy
+            if (action === 'captureTabAudio' || action === 'captureTab') return audioState.tabAudioActive || false;
             if (action === 'toggleMic' || action === 'micInput') return audioState.micActive || false;
             if (action === 'toggleWireframe') return material.wireframe;
             if (action === 'freezePhysics') return physicsFrozen;
