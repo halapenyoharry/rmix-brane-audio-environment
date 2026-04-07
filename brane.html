@@ -385,7 +385,7 @@
         // Main thread only reads height snapshots for rendering.
         let membraneWorklet = null;
         let workletSnapshot = null; // Float32Array from worklet, flat layout
-        let workletGridSize = 24;   // Reduced from 32 for GPU efficiency; GPU upsamples for visuals
+        let workletGridSize = 32;   // Physics grid resolution — controlled by physicsGridResolution slider
 
         /**
          * Initialize the AudioWorklet physics engine.
@@ -689,7 +689,9 @@
 
         // Rebuild mesh + physics at new grid resolution — one job
         window.gridResolution = 100;
+        window.physicsGridResolution = 32;
         let rebuildThrottle = null;
+        let physicsRebuildThrottle = null;
         function rebuildMesh(newSize) {
             newSize = Math.round(newSize);
             if (newSize === gridSize) return;
@@ -709,6 +711,22 @@
             actorManager.clearCollectors();
         }
 
+        function rebuildPhysicsGrid(newSize) {
+            newSize = Math.round(newSize);
+            if (newSize === workletGridSize) return;
+            workletGridSize = newSize;
+
+            // Tell the worklet to reallocate at new grid size
+            if (membraneWorklet) {
+                membraneWorklet.configure({ gridSize: workletGridSize });
+            }
+
+            // Re-sync actuators and collectors — their positions need remapping
+            actorManager.syncActuatorsToWorklet();
+            actorManager.syncCollectorsToWorklet();
+
+            console.log(`Physics grid resized to ${workletGridSize}×${workletGridSize}`);
+        }
 
         // Audio input delegated to sourceManager
         async function toggleMic() {
@@ -1190,6 +1208,7 @@
                 'damping':          { x: 960, y: 10 },
                 'smoothing':        { x: 1130, y: 10 },
                 'grid-size':        { x: 1300, y: 10 },
+                'physics-grid':     { x: 1300, y: 140 },
                 'mini-membrane':    { x: 10,  y: 120 },
                 'freeze':           { x: 140, y: 140 },
                 'export-heightmap': { x: 210, y: 140 },
@@ -1499,6 +1518,21 @@
                     const y = pad + (j / cells) * gh;
                     ctx.moveTo(pad, y); ctx.lineTo(pad + gw, y);
                 }
+            } else if (tileData.variable === 'physicsGridResolution') {
+                // Physics grid density — shows the solver grid you're setting
+                ctx.stroke(); // close any open path
+                ctx.beginPath();
+                const cells = Math.round(2 + t * 5); // 2–7 visible cells
+                const pad = 4;
+                const gw = w - pad * 2, gh = h - pad * 2;
+                for (let i = 0; i <= cells; i++) {
+                    const x = pad + (i / cells) * gw;
+                    ctx.moveTo(x, pad); ctx.lineTo(x, pad + gh);
+                }
+                for (let j = 0; j <= cells; j++) {
+                    const y = pad + (j / cells) * gh;
+                    ctx.moveTo(pad, y); ctx.lineTo(pad + gw, y);
+                }
             }
             ctx.stroke();
             ctx.shadowBlur = 0;
@@ -1507,7 +1541,7 @@
             ctx.fillStyle = `rgba(${hexToRgb(tileData.color)}, 0.7)`;
             ctx.font = '8px JetBrains Mono, monospace';
             ctx.textAlign = 'right';
-            const label = tileData.variable === 'gridResolution'
+            const label = (tileData.variable === 'gridResolution' || tileData.variable === 'physicsGridResolution')
                 ? `${Math.round(value)}×${Math.round(value)}`
                 : value.toPrecision(4);
             ctx.fillText(label, w - 2, h - 2);
@@ -1584,6 +1618,9 @@
                 if (tileData.variable === 'gridResolution') {
                     clearTimeout(rebuildThrottle);
                     rebuildThrottle = setTimeout(() => rebuildMesh(value), 400);
+                } else if (tileData.variable === 'physicsGridResolution') {
+                    clearTimeout(physicsRebuildThrottle);
+                    physicsRebuildThrottle = setTimeout(() => rebuildPhysicsGrid(value), 400);
                 }
             }
 

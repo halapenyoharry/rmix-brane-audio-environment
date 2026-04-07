@@ -140,6 +140,17 @@
       "color": "#aa44ff"
     },
     {
+      "id": "physics-grid",
+      "type": "slider",
+      "width": 160,
+      "height": 90,
+      "min": 16,
+      "max": 64,
+      "default": 32,
+      "variable": "physicsGridResolution",
+      "color": "#ff44ff"
+    },
+    {
       "id": "keyboard",
       "type": "keyboard",
       "width": 320,
