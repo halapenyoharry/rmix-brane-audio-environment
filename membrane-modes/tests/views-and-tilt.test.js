@@ -36,6 +36,20 @@ test('spectral and amber colour maps keep nodal rest dark in unsigned mode and m
   const lut = buildColourLut('amber', false);
   assert.equal(lut.length, 256 * 4);
   assert.deepEqual([...lut.slice(0, 4)], [17, 19, 21, 255]);
+
+  // 5. Wireframe scheme: spoken-ipod #111315 rest at t=0, dark valleys between crisp #e5e7eb / #f59e0b contour rings
+  const wfLut = buildColourLut('wireframe', false);
+  assert.deepEqual([...wfLut.slice(0, 4)], [17, 19, 21, 255]);
+  // Count distinct high-contrast contour ring peaks across t in [0..1]
+  let ringCrossings = 0;
+  let wasBright = false;
+  for (let i = 0; i < 256; i++) {
+    const lum = 0.2126 * wfLut[i * 4] + 0.7152 * wfLut[i * 4 + 1] + 0.0722 * wfLut[i * 4 + 2];
+    const isBright = lum > 110;
+    if (isBright && !wasBright) ringCrossings++;
+    wasBright = isBright;
+  }
+  assert.ok(ringCrossings >= 4, `expected >= 4 distinct contour rings in wireframe LUT, got ${ringCrossings}`);
 });
 
 test('computeCameraMatrix has zero gimbal-lock NaN at 0 deg, frames 5:4 flat view edge-to-edge, and lifts 3D relief without clipping', () => {

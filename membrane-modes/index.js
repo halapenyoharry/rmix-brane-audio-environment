@@ -47,7 +47,7 @@ const workletModuleCache = new WeakMap();
  * @property {number} [damping]
  * @property {{ x: number, y: number }} [actuator]
  * @property {'strength' | 'energy' | 'snapshot'} [display]
- * @property {'spectral' | 'amber'} [colour]
+ * @property {'spectral' | 'amber' | 'wireframe'} [colour]
  * @property {'high' | 'low'} [detail]
  * @property {number} [targetFps]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
@@ -63,7 +63,7 @@ const workletModuleCache = new WeakMap();
  * @property {number} [damping]
  * @property {{ x: number, y: number }} [actuator]
  * @property {'strength' | 'energy' | 'snapshot'} [display]
- * @property {'spectral' | 'amber'} [colour]
+ * @property {'spectral' | 'amber' | 'wireframe'} [colour]
  * @property {'high' | 'low'} [detail]
  * @property {number} [targetFps]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
@@ -77,7 +77,7 @@ const workletModuleCache = new WeakMap();
  * @property {number | undefined} damping
  * @property {{ x: number, y: number }} actuator
  * @property {'strength' | 'energy' | 'snapshot'} display
- * @property {'spectral' | 'amber'} colour
+ * @property {'spectral' | 'amber' | 'wireframe'} colour
  * @property {'high' | 'low'} detail
  * @property {number} tiltDeg
  * @property {number} azimuthDeg
@@ -174,8 +174,9 @@ export function createMembrane(options) {
   /** @type {'strength' | 'energy' | 'snapshot'} */
   let display =
     options.display === 'energy' || options.display === 'snapshot' ? options.display : 'strength';
-  /** @type {'spectral' | 'amber'} */
-  let colour = options.colour === 'amber' ? 'amber' : 'spectral';
+  /** @type {'spectral' | 'amber' | 'wireframe'} */
+  let colour =
+    options.colour === 'amber' || options.colour === 'wireframe' ? options.colour : 'spectral';
 
   const initialCat = buildModeCatalog({
     fundamentalHz: params.fundamentalHz,
@@ -601,7 +602,7 @@ export function createMembrane(options) {
         viewOnlyDirty = true;
       }
     }
-    if (patch.colour === 'spectral' || patch.colour === 'amber') {
+    if (patch.colour === 'spectral' || patch.colour === 'amber' || patch.colour === 'wireframe') {
       if (patch.colour !== colour) {
         colour = patch.colour;
         viewOnlyDirty = true;
