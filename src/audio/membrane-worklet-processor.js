@@ -38,7 +38,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
             size: p.gridSize || 64,
             waveSpeed: p.waveSpeed || 0.3,
             damping: p.damping || 0.00265,
-            shape: p.shape || 'circle',
+            shape: p.shape || 'square', // the whole sheet; waves reach the corners
             boundary: BOUNDARY[p.boundaryType] || 'fixed',
         });
         this.actuatorGain = p.actuatorGain || 3.0;
