@@ -113,6 +113,15 @@
       "width": 120,
       "height": 120,
       "resizable": true
+    },
+    {
+      "id": "palette",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cyclePalette",
+      "color": "#ffffff",
+      "icon": ""
     }
   ],
   "actuatorProperties": {
@@ -133,7 +142,10 @@
     }
   },
   "membraneGradient": {
-    "range": [-10, 10],
+    "range": [
+      -10,
+      10
+    ],
     "colorScale": "interpolateSpectral"
   }
 }

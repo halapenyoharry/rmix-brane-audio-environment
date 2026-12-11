@@ -337,12 +337,39 @@
         const membraneSize = 200;
         let geometry = new THREE.PlaneGeometry(membraneSize, membraneSize, gridSize, gridSize);
 
+        // Colour palettes for the membrane: height maps to colour.
+        // t = 0 is the lowest point, 0.5 is rest (flat), 1 the highest.
+        // 'spectrum' is the original HSL sweep; the rest are 5 colour stops.
+        const PALETTES = [
+            { name: 'Spectrum', spectrum: true },
+            { name: 'Black & white', stops: ['#000000', '#404040', '#808080', '#c0c0c0', '#ffffff'] },
+            { name: 'Up / down',     stops: ['#1d4ed8', '#93c5fd', '#f5f5f5', '#fca5a5', '#b91c1c'] },
+            { name: 'Heat',          stops: ['#000000', '#7f1d1d', '#ea580c', '#facc15', '#ffffff'] },
+            { name: 'Ice',           stops: ['#020617', '#1e3a8a', '#0891b2', '#a5f3fc', '#ffffff'] },
+            { name: 'Viridis',       stops: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'] },
+        ];
+        let paletteIndex = 0;
+        function paletteStopsVec3(pal) {
+            const stops = pal.stops || ['#000000', '#000000', '#000000', '#000000', '#000000'];
+            return stops.map(h => new THREE.Color(h));
+        }
+        function paletteCss(pal) {
+            if (pal.spectrum) {
+                // same sweep as the shader: hue 0.125 → 0.875 through cyan at rest
+                const hs = [0, 0.25, 0.5, 0.75, 1].map(t => (0.5 + (t - 0.5) * 0.75) * 360);
+                return `linear-gradient(90deg, ${hs.map(h => `hsl(${h},100%,50%)`).join(',')})`;
+            }
+            return `linear-gradient(90deg, ${pal.stops.join(',')})`;
+        }
+
         // Custom shader material for Harold's aesthetic
         const material = new THREE.ShaderMaterial({
             uniforms: {
                 time: { value: 0 },
                 waveHeight: { value: 20.0 },
-                opacity: { value: 1.0 }
+                opacity: { value: 1.0 },
+                useSpectrum: { value: 1.0 },
+                stops: { value: paletteStopsVec3(PALETTES[0]) }
             },
             vertexShader: `
                 varying vec3 vNormal;
@@ -359,6 +386,8 @@
             fragmentShader: `
                 uniform float opacity;
                 uniform float time;
+                uniform float useSpectrum;
+                uniform vec3 stops[5];
 
                 varying vec3 vNormal;
                 varying vec3 vPosition;
@@ -374,8 +403,17 @@
                     t = clamp(t, 0.0, 1.0);
 
                     // Full spectrum sweep centered on cyan at rest (height=0, t=0.5)
-                    float hue = mod(0.5 + (t - 0.5) * 0.75, 1.0);
-                    vec3 color = hsl2rgb(hue, 1.0, 0.5);
+                    vec3 color;
+                    if (useSpectrum > 0.5) {
+                        float hue = mod(0.5 + (t - 0.5) * 0.75, 1.0);
+                        color = hsl2rgb(hue, 1.0, 0.5);
+                    } else {
+                        float x = t * 4.0;
+                        if (x < 1.0)      color = mix(stops[0], stops[1], x);
+                        else if (x < 2.0) color = mix(stops[1], stops[2], x - 1.0);
+                        else if (x < 3.0) color = mix(stops[2], stops[3], x - 2.0);
+                        else              color = mix(stops[3], stops[4], x - 3.0);
+                    }
 
                     vec3 lightDir = normalize(vec3(1.0, 1.0, 1.0));
                     float diff = max(dot(vNormal, lightDir), 0.0);
@@ -1376,6 +1414,7 @@
                 'fullscreen':     { x: 990, y: 10 },
                 'wireframe':      { x: 1060, y: 10 },
                 'grid-size':      { x: 1130, y: 10 },
+                'palette':        { x: 140, y: 80 },
             };
             tilesConfig.tiles.forEach(tile => {
                 tilePositions[tile.id] = defaultPositions[tile.id] || { x: 10, y: 10 };
@@ -1580,6 +1619,16 @@
                 button.waveformCanvas = canvas;
             }
 
+            if (tileData.action === 'cyclePalette') {
+                button.textContent = '';
+                const sw = document.createElement('div');
+                sw.style.cssText = 'width: 70%; height: 40%; border-radius: 4px; pointer-events: none;';
+                sw.style.background = paletteCss(PALETTES[paletteIndex]);
+                button.appendChild(sw);
+                button.paletteSwatch = sw;
+                button.title = `Colours: ${PALETTES[paletteIndex].name} (click for next)`;
+            }
+
             button.addEventListener('click', () => {
                 if (tileData.action === 'loadFile') {
                     loadAudioFile();
@@ -1588,6 +1637,13 @@
                 } else if (tileData.action === 'clearAll') {
                     clearActuators();
                     clearCollectors();
+                } else if (tileData.action === 'cyclePalette') {
+                    paletteIndex = (paletteIndex + 1) % PALETTES.length;
+                    const pal = PALETTES[paletteIndex];
+                    material.uniforms.useSpectrum.value = pal.spectrum ? 1.0 : 0.0;
+                    material.uniforms.stops.value = paletteStopsVec3(pal);
+                    button.paletteSwatch.style.background = paletteCss(pal);
+                    button.title = `Colours: ${pal.name} (click for next)`;
                 } else if (tileData.action === 'toggleFullscreen') {
                     if (!document.fullscreenElement) {
                         document.documentElement.requestFullscreen();
