@@ -39,6 +39,8 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
         this.damping = proc.damping || 0.00265;
         this.boundaryType = proc.boundaryType || 'fixed'; // 'fixed', 'free', 'infinite'
         this.actuatorGain = proc.actuatorGain || 3.0;
+        // Velocity added per sample per unit of force (tuned by eye; actuatorGain scales it live)
+        this.forceScale = proc.forceScale || 0.02;
 
         // Pre-allocated flat buffers — NEVER reallocated in process()
         this.heights = new Float32Array(this.totalCells);
@@ -109,36 +111,34 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
     }
 
     /**
-     * Pre-compute sphere footprint for an actuator.
-     * For each grid point within the sphere's radius, stores the (di, dj) offset
-     * and the height delta from the sphere's bottom surface:
-     *   surfaceHeight = centerY - sqrt(r² - di² - dj²)
-     * The sqrt term is constant per grid offset, so we pre-compute it.
-     * Returns { offsets, sphereDeltas, count }.
+     * Pre-compute the Gaussian spread of an actuator's force.
+     * The actuator touches the membrane at one point; its push spreads outward
+     * as exp(-d^2 / 2 sigma^2), sigma = spread / 2 cells. Weights are kept out to
+     * 3 sigma inside a disc, so no square edge exists (weight at the cutoff is
+     * exp(-4.5) = 0.011). The contact patch is whatever the membrane does with it.
+     * Returns { offsets, weights, count }.
      */
-    _buildSphereFootprint(radius) {
-        const r = Math.max(1, Math.round(radius));
-        const r2 = r * r;
+    _buildGaussianFootprint(spread) {
+        const sigma = Math.max(0.5, spread / 2);
+        const twoSigma2 = 2 * sigma * sigma;
+        const cutoff = 3 * sigma;
+        const cutoff2 = cutoff * cutoff;
+        const r = Math.ceil(cutoff);
         const diameter = 2 * r + 1;
-        const maxEntries = diameter * diameter;
-        const offsets = new Int32Array(maxEntries * 2); // pairs of (di, dj)
-        const sphereDeltas = new Float32Array(maxEntries); // -sqrt(r²-d²) per point
+        const offsets = new Int32Array(diameter * diameter * 2);
+        const weights = new Float32Array(diameter * diameter);
         let count = 0;
-
         for (let di = -r; di <= r; di++) {
             for (let dj = -r; dj <= r; dj++) {
                 const d2 = di * di + dj * dj;
-                if (d2 >= r2) continue; // outside sphere footprint
-                // Sphere bottom surface offset from center:
-                // at (di,dj), surface is centerY - sqrt(r²-di²-dj²)
-                // so the delta below center is -sqrt(r²-d²)
-                sphereDeltas[count] = -Math.sqrt(r2 - d2);
+                if (d2 > cutoff2) continue;
+                weights[count] = Math.exp(-d2 / twoSigma2);
                 offsets[count * 2] = di;
                 offsets[count * 2 + 1] = dj;
                 count++;
             }
         }
-        return { offsets, sphereDeltas, count };
+        return { offsets, weights, count };
     }
 
     /**
@@ -163,7 +163,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
             }
             case 'setActuators': {
                 this.actuators = (msg.actuators || []).map(a => {
-                    const footprint = this._buildSphereFootprint(a.radius || 2);
+                    const footprint = this._buildGaussianFootprint(a.radius || 2);
                     // channel: 0=left, 1=right, -1=mono
                     let ch = -1;
                     if (a.channel === 'left' || a.channel === 0) ch = 0;
@@ -245,7 +245,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
             for (let dj = -r; dj <= r; dj++) {
                 const gi = cx + di;
                 const gj = cy + dj;
-                if (gi >= 0 && gi <= gs && gj >= 0 && gj <= gs) {
+                if (gi >= 0 && gi <= gs && gj >= 0 && gj <= gs && di * di + dj * dj <= r * r) {
                     const w = Math.exp(-(di * di + dj * dj) / sigma2);
                     this.velocities[gi * this.stride + gj] += force * w * 0.1;
                 }
@@ -254,15 +254,13 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
     }
 
     /**
-     * Glue-couple actuators to the membrane.
-     * Audio sample = sphere center displacement. The sphere's geometric footprint
-     * dictates membrane height at contact points. The wave equation is suspended
-     * at driven points. Waves radiate from footprint edges via the Laplacian
-     * seeing enforced heights as boundary values.
-     *
-     * Same physics as oneDdemo/coupling-glue.js, extended to 2D.
+     * Drive the membrane from its actuators.
+     * Each actuator touches the membrane at one point and pushes with a force
+     * equal to its audio sample; the push spreads outward as a Gaussian.
+     * Replaces the earlier glue coupling, which pinned a sphere-shaped patch and
+     * suspended the wave equation there (on a coarse grid that patch was a square).
      */
-    _applyGlueCoupling(inputs, sampleIndex) {
+    _applyActuatorForces(inputs, sampleIndex) {
         const input = inputs[0];
         if (!input || input.length === 0) return;
 
@@ -270,11 +268,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
         const stride = this.stride;
         const h = this.heights;
         const v = this.velocities;
-        const driven = this.driven;
         const gain = this.actuatorGain;
-
-        // Clear driven flags — footprint may change each sample
-        driven.fill(0);
 
         for (let a = 0; a < this.actuators.length; a++) {
             const act = this.actuators[a];
@@ -292,41 +286,17 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
                 displacement = input[ch][sampleIndex];
             }
 
-            // Displacement drives a sphere-shaped piston.
-            // At rest (displacement=0), ALL footprint points = 0 (flat membrane).
-            // Audio moves the sphere up/down; the curvature shapes how the
-            // displacement spreads across the footprint.
-            //
-            // Raw sphere: surfaceHeight = (r + disp*gain) - sqrt(r²-d²)
-            // Rest shape: restHeight = r - sqrt(r²-d²)  (dome, >0 at non-center)
-            // Corrected:  surfaceHeight = disp*gain + (restHeight subtracted)
-            //           = (r + disp*gain) - sqrt(r²-d²) - (r - sqrt(r²-d²))
-            //           = disp*gain
-            //
-            // So with the rest-dome removed, all points move by disp*gain uniformly
-            // (flat piston). To keep the sphere curvature shaping the displacement:
-            //   surfaceHeight = disp * gain * (sqrt(r²-d²) / r)
-            // Center gets full displacement, edges get less. Rest = 0 everywhere.
-            const r = act.radius;
-            const dispGain = displacement * gain;
-
-            // Numerical velocity: derivative of displacement signal
-            const velocity = (dispGain - act.prevSample) * sampleRate;
-            act.prevSample = dispGain;
-
-            const { gridX, gridY, offsets, sphereDeltas, count } = act;
-
+            // The audio sample is a force at the contact point. It is added to
+            // the membrane's velocity, spread outward by the Gaussian weights.
+            // No cell is pinned: the wave equation runs everywhere, so the
+            // shape under the actuator emerges from the physics.
+            const f = displacement * gain * this.forceScale;
+            const { gridX, gridY, offsets, weights, count } = act;
             for (let k = 0; k < count; k++) {
                 const gi = gridX + offsets[k * 2];
                 const gj = gridY + offsets[k * 2 + 1];
                 if (gi > 0 && gi < gs && gj > 0 && gj < gs) {
-                    const idx = gi * stride + gj;
-                    // sphereDeltas[k] = -sqrt(r²-d²), so -delta/r = sqrt(r²-d²)/r
-                    // This scales displacement: 1.0 at center, tapering to 0 at edge
-                    const sphereScale = -sphereDeltas[k] / r;
-                    driven[idx] = 1;
-                    h[idx] = dispGain * sphereScale;
-                    v[idx] = velocity * sphereScale;
+                    v[gi * stride + gj] += f * weights[k];
                 }
             }
         }
@@ -475,7 +445,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
 
         for (let s = 0; s < blockSize; s++) {
             // 1. Glue-couple actuators — sphere surface IS the membrane
-            this._applyGlueCoupling(inputs, s);
+            this._applyActuatorForces(inputs, s);
 
             // 2. Step physics one timestep
             this._stepPhysics();
