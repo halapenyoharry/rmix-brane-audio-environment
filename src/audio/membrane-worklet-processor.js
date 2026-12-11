@@ -26,6 +26,8 @@
 
 import { Membrane } from '../physics/membrane.js';
 
+const POINT = { di: new Int32Array([0]), dj: new Int32Array([0]), w: new Float64Array([1]), count: 1 };
+
 const BOUNDARY = { fixed: 'fixed', infinite: 'absorbing', absorbing: 'absorbing', free: 'fixed' };
 
 class MembraneWorkletProcessor extends AudioWorkletProcessor {
@@ -40,7 +42,7 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
             boundary: BOUNDARY[p.boundaryType] || 'fixed',
         });
         this.actuatorGain = p.actuatorGain || 3.0;
-        this.coupling = p.coupling || 0.15; // actuator spring stiffness per step
+        this.coupling = p.coupling || 1.0; // actuator spring stiffness per step
         this.display = 'amplitude';
         this.actuators = [];
         this.collectors = [];
@@ -72,8 +74,8 @@ class MembraneWorkletProcessor extends AudioWorkletProcessor {
                     let ch = -1;
                     if (a.channel === 'left' || a.channel === 0) ch = 0;
                     else if (a.channel === 'right' || a.channel === 1) ch = 1;
-                    return { gridX: a.gridX, gridY: a.gridY, channel: ch,
-                             fp: Membrane.footprint((a.radius || 2) / 2) };
+                    // The actuator is a point: it moves the one membrane point it touches.
+                    return { gridX: Math.round(a.gridX), gridY: Math.round(a.gridY), channel: ch, fp: POINT };
                 });
                 break;
             }
