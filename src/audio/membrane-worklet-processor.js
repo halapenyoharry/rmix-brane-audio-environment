@@ -1,483 +1,161 @@
 /**
- * Membrane Physics AudioWorklet Processor
+ * Membrane AudioWorklet Processor
  *
- * Owns the 2D membrane physics simulation, running at audio sample rate (48 kHz).
- * Damped wave equation with glue-coupled actuators: the actuator sphere surface
- * IS the membrane surface at contact points. Waves radiate from footprint edges.
+ * Runs the membrane at the audio sample rate. All physics lives in
+ * src/physics/membrane.js; this file only connects it to audio and messages.
  *
- * Audio I/O contract:
- *   inputs[0]  — actuator displacement signal (N channels, one per actuator)
- *   outputs[0] — collector pickup signal (N channels, one per collector)
+ * Audio I/O:
+ *   inputs[0]  — actuator signal (one channel per actuator, or mono)
+ *   outputs[0] — collector pickup (one channel per collector)
  *
  * MessagePort commands (main → worklet):
- *   { type: 'configure', gridSize, waveSpeed, damping, boundaryType }
- *   { type: 'setActuators',  actuators: [{ gridX, gridY, radius }] }
+ *   { type: 'configure', gridSize, waveSpeed, damping, boundaryType, shape }
+ *   { type: 'setActuators',  actuators: [{ gridX, gridY, radius, channel }] }
  *   { type: 'setCollectors', collectors: [{ gridX, gridY, mode }] }
- *   { type: 'setParam', key: 'waveSpeed'|'damping', value: Number }
- *   { type: 'setSnapshotRate', rate: Number }  // target Hz, e.g. 100 or 144
+ *   { type: 'setParam', key: 'waveSpeed'|'damping'|'actuatorGain'|'display', value }
+ *   { type: 'setSnapshotRate', rate: Number }
  *   { type: 'reset' }
  *   { type: 'strike', gridX, gridY, force, radius }
  *
  * MessagePort events (worklet → main):
- *   { type: 'snapshot', heights: Float32Array }   // adaptive Hz for rendering
+ *   { type: 'snapshot', heights: ArrayBuffer of Float32 }
+ *     display 'amplitude' (default): RMS displacement per point over the frame,
+ *     how far each point moved; display 'instant': displacement right now.
  *   { type: 'ready' }
  */
+
+import { Membrane } from '../physics/membrane.js';
+
+const BOUNDARY = { fixed: 'fixed', infinite: 'absorbing', absorbing: 'absorbing', free: 'fixed' };
 
 class MembraneWorkletProcessor extends AudioWorkletProcessor {
     constructor(options) {
         super();
-
-        const proc = options.processorOptions || {};
-
-        // Grid dimensions — stride = gridSize + 1 (inclusive boundary)
-        this.gridSize = proc.gridSize || 32;
-        this.stride = this.gridSize + 1;
-        this.totalCells = this.stride * this.stride;
-
-        // Physics parameters
-        this.waveSpeed = proc.waveSpeed || 0.3;
-        this.damping = proc.damping || 0.00265;
-        this.boundaryType = proc.boundaryType || 'fixed'; // 'fixed', 'free', 'infinite'
-        this.actuatorGain = proc.actuatorGain || 3.0;
-        // Velocity added per sample per unit of force (tuned by eye; actuatorGain scales it live)
-        this.forceScale = proc.forceScale || 0.02;
-
-        // Pre-allocated flat buffers — NEVER reallocated in process()
-        this.heights = new Float32Array(this.totalCells);
-        this.velocities = new Float32Array(this.totalCells);
-        this.newHeights = new Float32Array(this.totalCells);
-        // Driven mask: 1 = owned by actuator, wave equation skips this cell
-        this.driven = new Uint8Array(this.totalCells);
-
-        // Actuator & collector descriptors (updated via message port)
-        // Each actuator: { gridX, gridY, radius, channel, offsets, sphereHeights, count }
-        //   channel: 0=left, 1=right, -1=mono (average both)
-        //   Sphere footprint is pre-computed: offsets (di,dj) + height offset from sphere bottom
+        const p = options.processorOptions || {};
+        this.membrane = new Membrane({
+            size: p.gridSize || 64,
+            waveSpeed: p.waveSpeed || 0.3,
+            damping: p.damping || 0.00265,
+            shape: p.shape || 'circle',
+            boundary: BOUNDARY[p.boundaryType] || 'fixed',
+        });
+        this.actuatorGain = p.actuatorGain || 3.0;
+        this.coupling = p.coupling || 0.15; // actuator spring stiffness per step
+        this.display = 'amplitude';
         this.actuators = [];
-        // Each collector: { gridX, gridY, mode: 'velocity'|'displacement' }
         this.collectors = [];
 
-        // Snapshot throttle: send heights to main thread at display refresh rate.
-        // Default ~60 Hz; updated at runtime via 'setSnapshotRate' message
-        // from main thread which measures actual monitor refresh rate.
-        // At 48 kHz / 128 samples per block = 375 blocks/sec.
-        this.blockRate = sampleRate / 128; // blocks per second
+        this.blockRate = sampleRate / 128;
         this.snapshotInterval = Math.max(1, Math.round(this.blockRate / 60));
         this.blockCount = 0;
 
-        // Display-smoothed heights: exponential low-pass filter on the physics
-        // heights, used ONLY for visual snapshots. Audio output uses raw physics.
-        // This is what made the "creamy" branch look smooth — physics at frame rate
-        // was implicitly low-pass filtered. Now we get the same visual with audio-
-        // rate physics underneath.
-        //
-        // smoothFactor controls the display low-pass cutoff.
-        // Adaptive: scales with waveSpeed so you can see propagation at any speed.
-        //   - At real-time (c=0.3): smoothFactor ≈ 0.003 → creamy, envelope view
-        //   - At slow-mo (c=0.001): smoothFactor ≈ 0.15 → see every ripple
-        //   - Frozen (c=0): smoothFactor = 0.3 → near-instant display response
-        // Recalculated when waveSpeed changes.
-        this.displayHeights = new Float32Array(this.totalCells);
-        this.smoothOverride = false; // true when user manually sets smoothing
-        this.smoothFactor = this._calcSmoothFactor(this.waveSpeed);
-
-        // Pre-allocated snapshot buffer (reused, transferred copy made on send)
-        this.snapshotBuffer = new Float32Array(this.totalCells);
-
-        // Listen for configuration messages
         this.port.onmessage = (e) => this._handleMessage(e.data);
         this.port.postMessage({ type: 'ready' });
     }
 
-    /**
-     * Inline index: row i, column j → flat offset
-     */
-    _idx(i, j) {
-        return i * this.stride + j;
-    }
-
-    /**
-     * Calculate display smoothing factor from wave speed.
-     * Maps waveSpeed to a smoothFactor that keeps visuals informative:
-     *   high c → low factor (creamy, shows energy envelope)
-     *   low c  → high factor (responsive, shows wave shapes)
-     *   c = 0  → near-instant (frozen frame, no lag)
-     */
-    _calcSmoothFactor(c) {
-        if (c <= 0) return 0.3;
-        // Inverse relationship: faster physics → more smoothing
-        // Clamp between 0.002 (very smooth) and 0.2 (very responsive)
-        return Math.max(0.002, Math.min(0.2, 0.01 / c));
-    }
-
-    /**
-     * Pre-compute the Gaussian spread of an actuator's force.
-     * The actuator touches the membrane at one point; its push spreads outward
-     * as exp(-d^2 / 2 sigma^2), sigma = spread / 2 cells. Weights are kept out to
-     * 3 sigma inside a disc, so no square edge exists (weight at the cutoff is
-     * exp(-4.5) = 0.011). The contact patch is whatever the membrane does with it.
-     * Returns { offsets, weights, count }.
-     */
-    _buildGaussianFootprint(spread) {
-        const sigma = Math.max(0.5, spread / 2);
-        const twoSigma2 = 2 * sigma * sigma;
-        const cutoff = 3 * sigma;
-        const cutoff2 = cutoff * cutoff;
-        const r = Math.ceil(cutoff);
-        const diameter = 2 * r + 1;
-        const offsets = new Int32Array(diameter * diameter * 2);
-        const weights = new Float32Array(diameter * diameter);
-        let count = 0;
-        for (let di = -r; di <= r; di++) {
-            for (let dj = -r; dj <= r; dj++) {
-                const d2 = di * di + dj * dj;
-                if (d2 > cutoff2) continue;
-                weights[count] = Math.exp(-d2 / twoSigma2);
-                offsets[count * 2] = di;
-                offsets[count * 2 + 1] = dj;
-                count++;
-            }
-        }
-        return { offsets, weights, count };
-    }
-
-    /**
-     * Handle messages from main thread.
-     */
     _handleMessage(msg) {
+        const m = this.membrane;
         switch (msg.type) {
             case 'configure': {
-                if (msg.gridSize != null) {
-                    this.gridSize = msg.gridSize;
-                    this.stride = this.gridSize + 1;
-                    this.totalCells = this.stride * this.stride;
-                    this._reallocate();
+                if (msg.waveSpeed != null) m.waveSpeed = msg.waveSpeed;
+                if (msg.damping != null) m.damping = msg.damping;
+                const size = msg.gridSize != null ? msg.gridSize : m.size;
+                const shape = msg.shape || m.shape;
+                const boundary = msg.boundaryType ? (BOUNDARY[msg.boundaryType] || 'fixed') : m.boundary;
+                if (size !== m.size || shape !== m.shape || boundary !== m.boundary) {
+                    m.resize(size, shape, boundary);
                 }
-                if (msg.waveSpeed != null) {
-                    this.waveSpeed = msg.waveSpeed;
-                    this.smoothFactor = this._calcSmoothFactor(msg.waveSpeed);
-                }
-                if (msg.damping != null) this.damping = msg.damping;
-                if (msg.boundaryType != null) this.boundaryType = msg.boundaryType;
                 break;
             }
             case 'setActuators': {
                 this.actuators = (msg.actuators || []).map(a => {
-                    const footprint = this._buildGaussianFootprint(a.radius || 2);
-                    // channel: 0=left, 1=right, -1=mono
                     let ch = -1;
                     if (a.channel === 'left' || a.channel === 0) ch = 0;
                     else if (a.channel === 'right' || a.channel === 1) ch = 1;
-                    return {
-                        gridX: a.gridX,
-                        gridY: a.gridY,
-                        radius: a.radius || 2,
-                        channel: ch,
-                        prevSample: 0, // for numerical velocity derivative
-                        ...footprint
-                    };
+                    return { gridX: a.gridX, gridY: a.gridY, channel: ch,
+                             fp: Membrane.footprint((a.radius || 2) / 2) };
                 });
                 break;
             }
             case 'setCollectors': {
                 this.collectors = (msg.collectors || []).map(c => ({
-                    gridX: c.gridX,
-                    gridY: c.gridY,
-                    mode: c.mode || 'velocity'
+                    gridX: c.gridX, gridY: c.gridY, mode: c.mode || 'velocity'
                 }));
                 break;
             }
             case 'setParam': {
-                if (msg.key === 'waveSpeed') {
-                    this.waveSpeed = msg.value;
-                    if (!this.smoothOverride) this.smoothFactor = this._calcSmoothFactor(msg.value);
-                }
-                else if (msg.key === 'damping') this.damping = msg.value;
+                if (msg.key === 'waveSpeed') m.waveSpeed = msg.value;
+                else if (msg.key === 'damping') m.damping = msg.value;
                 else if (msg.key === 'actuatorGain') this.actuatorGain = msg.value;
-                else if (msg.key === 'smoothFactor') {
-                    this.smoothOverride = true;
-                    this.smoothFactor = msg.value;
-                }
+                else if (msg.key === 'display') this.display = msg.value === 'instant' ? 'instant' : 'amplitude';
+                // 'smoothFactor' is no longer used: the display shows amplitude instead.
                 break;
             }
             case 'setSnapshotRate': {
-                // Adapt snapshot interval to actual display refresh rate
-                const targetHz = Math.max(1, Math.min(375, msg.rate));
-                this.snapshotInterval = Math.max(1, Math.round(this.blockRate / targetHz));
+                const hz = Math.max(1, Math.min(375, msg.rate));
+                this.snapshotInterval = Math.max(1, Math.round(this.blockRate / hz));
                 break;
             }
-            case 'reset': {
-                this.heights.fill(0);
-                this.velocities.fill(0);
-                this.newHeights.fill(0);
-                this.driven.fill(0);
-                break;
-            }
+            case 'reset': m.reset(); break;
             case 'strike': {
-                this._applyStrike(msg.gridX, msg.gridY, msg.force || 2.0, msg.radius || 6);
+                m.addForce(msg.gridX, msg.gridY, Membrane.footprint((msg.radius || 6) / 2),
+                           (msg.force || 2.0) * 0.1);
                 break;
             }
         }
     }
 
-    /**
-     * Reallocate flat buffers after grid resize.
-     * Only called from message handler, never from process().
-     */
-    _reallocate() {
-        this.heights = new Float32Array(this.totalCells);
-        this.velocities = new Float32Array(this.totalCells);
-        this.newHeights = new Float32Array(this.totalCells);
-        this.driven = new Uint8Array(this.totalCells);
-        this.displayHeights = new Float32Array(this.totalCells);
-        this.snapshotBuffer = new Float32Array(this.totalCells);
-    }
-
-    /**
-     * One-shot strike impulse — Gaussian velocity injection.
-     */
-    _applyStrike(cx, cy, force, radius) {
-        const r = Math.round(radius);
-        const sigma2 = r * r * 0.5;
-        const gs = this.gridSize;
-
-        for (let di = -r; di <= r; di++) {
-            for (let dj = -r; dj <= r; dj++) {
-                const gi = cx + di;
-                const gj = cy + dj;
-                if (gi >= 0 && gi <= gs && gj >= 0 && gj <= gs && di * di + dj * dj <= r * r) {
-                    const w = Math.exp(-(di * di + dj * dj) / sigma2);
-                    this.velocities[gi * this.stride + gj] += force * w * 0.1;
-                }
-            }
-        }
-    }
-
-    /**
-     * Drive the membrane from its actuators.
-     * Each actuator touches the membrane at one point and pushes with a force
-     * equal to its audio sample; the push spreads outward as a Gaussian.
-     * Replaces the earlier glue coupling, which pinned a sphere-shaped patch and
-     * suspended the wave equation there (on a coarse grid that patch was a square).
-     */
-    _applyActuatorForces(inputs, sampleIndex) {
-        const input = inputs[0];
-        if (!input || input.length === 0) return;
-
-        const gs = this.gridSize;
-        const stride = this.stride;
-        const h = this.heights;
-        const v = this.velocities;
-        const gain = this.actuatorGain;
-
-        for (let a = 0; a < this.actuators.length; a++) {
-            const act = this.actuators[a];
-
-            // Read displacement from assigned channel
-            let displacement;
-            if (act.channel === -1) {
-                let sum = 0;
-                for (let ch = 0; ch < input.length; ch++) {
-                    sum += input[ch][sampleIndex];
-                }
-                displacement = sum / input.length;
-            } else {
-                const ch = Math.min(act.channel, input.length - 1);
-                displacement = input[ch][sampleIndex];
-            }
-
-            // The audio sample is a force at the contact point. It is added to
-            // the membrane's velocity, spread outward by the Gaussian weights.
-            // No cell is pinned: the wave equation runs everywhere, so the
-            // shape under the actuator emerges from the physics.
-            const f = displacement * gain * this.forceScale;
-            const { gridX, gridY, offsets, weights, count } = act;
-            for (let k = 0; k < count; k++) {
-                const gi = gridX + offsets[k * 2];
-                const gj = gridY + offsets[k * 2 + 1];
-                if (gi > 0 && gi < gs && gj > 0 && gj < gs) {
-                    v[gi * stride + gj] += f * weights[k];
-                }
-            }
-        }
-    }
-
-    /**
-     * Step the 2D wave equation one timestep.
-     * Identical math to membrane-physics-core.js updatePhysics(), but flat layout.
-     *
-     *   ∂²u/∂t² = c²∇²u − γ ∂u/∂t
-     *
-     *   velocity[i,j] += c² * laplacian(heights, i, j)
-     *   velocity[i,j] *= (1 − damping)
-     *   newHeight[i,j]  = height[i,j] + velocity[i,j]
-     */
-    _stepPhysics() {
-        const gs = this.gridSize;
-        const stride = this.stride;
-        const h = this.heights;
-        const v = this.velocities;
-        const nh = this.newHeights;
-        const driven = this.driven;
-        const c2 = this.waveSpeed * this.waveSpeed;
-        const damp = 1 - this.damping;
-
-        // Interior cells (1..gridSize-1)
-        // Skip driven points — their heights are owned by the actuator
-        for (let i = 1; i < gs; i++) {
-            const rowOff = i * stride;
-            for (let j = 1; j < gs; j++) {
-                const idx = rowOff + j;
-                if (driven[idx]) {
-                    nh[idx] = h[idx]; // preserve actuator-set height
-                    continue;
-                }
-
-                // 4-point Laplacian ∇²u
-                const laplacian = h[idx + stride] + h[idx - stride] +
-                                  h[idx + 1] + h[idx - 1] -
-                                  4 * h[idx];
-
-                v[idx] += c2 * laplacian;
-                v[idx] *= damp;
-                nh[idx] = h[idx] + v[idx];
-            }
-        }
-
-        // Boundary conditions
-        this._applyBoundary(nh);
-
-        // Pointer swap — zero allocation
-        this.newHeights = this.heights;
-        this.heights = nh;
-    }
-
-    /**
-     * Apply boundary conditions to newHeights buffer.
-     */
-    _applyBoundary(nh) {
-        const gs = this.gridSize;
-        const stride = this.stride;
-
-        if (this.boundaryType === 'fixed') {
-            // Dirichlet: u = 0 at edges
-            for (let k = 0; k <= gs; k++) {
-                nh[k] = 0;                         // top row (i=0)
-                nh[gs * stride + k] = 0;           // bottom row (i=gridSize)
-                nh[k * stride] = 0;                // left col (j=0)
-                nh[k * stride + gs] = 0;           // right col (j=gridSize)
-            }
-        } else if (this.boundaryType === 'free') {
-            // Neumann-ish: edge mirrors interior neighbor
-            for (let k = 1; k < gs; k++) {
-                nh[k] = nh[stride + k];                             // top
-                nh[gs * stride + k] = nh[(gs - 1) * stride + k];   // bottom
-                nh[k * stride] = nh[k * stride + 1];               // left
-                nh[k * stride + gs] = nh[k * stride + gs - 1];     // right
-            }
-            // Corners
-            nh[0] = nh[stride + 1];
-            nh[gs] = nh[stride + gs - 1];
-            nh[gs * stride] = nh[(gs - 1) * stride + 1];
-            nh[gs * stride + gs] = nh[(gs - 1) * stride + gs - 1];
-        } else if (this.boundaryType === 'infinite') {
-            // Absorbing boundary layer (2 cells)
-            const absorbWidth = 2;
-            const v = this.velocities;
-            for (let i = 0; i <= gs; i++) {
-                for (let j = 0; j <= gs; j++) {
-                    const distFromEdge = Math.min(i, gs - i, j, gs - j);
-                    if (distFromEdge < absorbWidth) {
-                        const factor = 0.1 + 0.9 * (distFromEdge / absorbWidth);
-                        v[i * stride + j] *= factor;
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Write collector samples to output channels.
-     * Each collector writes to its corresponding output channel.
-     */
-    _sampleCollectors(outputs, sampleIndex) {
-        const output = outputs[0];
-        if (!output || output.length === 0) return;
-
-        const h = this.heights;
-        const v = this.velocities;
-        const stride = this.stride;
-        const gs = this.gridSize;
-
-        for (let c = 0; c < this.collectors.length; c++) {
-            const channel = output[Math.min(c, output.length - 1)];
-            if (!channel) continue;
-
-            const col = this.collectors[c];
-            const { gridX, gridY, mode } = col;
-
-            let sample = 0;
-            if (gridX >= 0 && gridX <= gs && gridY >= 0 && gridY <= gs) {
-                const idx = gridX * stride + gridY;
-                if (mode === 'displacement') {
-                    sample = h[idx];
-                } else {
-                    // velocity (default)
-                    sample = v[idx];
-                }
-            }
-
-            // Gain is applied on main thread side; here we output raw physics
-            channel[sampleIndex] = sample;
-        }
-    }
-
-    /**
-     * AudioWorklet process callback — called at sample rate, 128 samples per block.
-     * Budget: ~2.67 ms at 48 kHz.
-     */
     process(inputs, outputs) {
-        const blockSize = 128;
-        const tc = this.totalCells;
-        const dh = this.displayHeights;
-        const sf = this.smoothFactor;
-        const oneMinusSf = 1.0 - sf;
+        const m = this.membrane;
+        const input = inputs[0];
+        const output = outputs[0];
+        const hasInput = input && input.length > 0;
+        const gain = this.actuatorGain;
+        const k = this.coupling;
 
-        for (let s = 0; s < blockSize; s++) {
-            // 1. Glue-couple actuators — sphere surface IS the membrane
-            this._applyActuatorForces(inputs, s);
+        for (let s = 0; s < 128; s++) {
+            // 1. Actuators move to the audio sample's position and pull the membrane
+            //    toward it through a Gaussian-spread spring.
+            if (hasInput) {
+                for (let a = 0; a < this.actuators.length; a++) {
+                    const act = this.actuators[a];
+                    let x;
+                    if (act.channel === -1) {
+                        x = 0;
+                        for (let c = 0; c < input.length; c++) x += input[c][s];
+                        x /= input.length;
+                    } else {
+                        x = input[Math.min(act.channel, input.length - 1)][s];
+                    }
+                    m.drive(act.gridX, act.gridY, act.fp, x * gain, k);
+                }
+            }
 
-            // 2. Step physics one timestep
-            this._stepPhysics();
+            // 2. One step of the wave equation.
+            m.step();
 
-            // 3. Sample collectors → audio output (raw physics, no smoothing)
-            this._sampleCollectors(outputs, s);
-
-            // 4. Update display heights.
-            //    When smoothFactor >= 0.25, skip smoothing entirely (raw physics).
-            //    Otherwise exponential low-pass to reduce visual aliasing.
-            const cur = this.heights;
-            if (sf >= 0.25) {
-                // Near-instant: just copy raw heights
-                for (let k = 0; k < tc; k++) { dh[k] = cur[k]; }
-            } else {
-                for (let k = 0; k < tc; k++) {
-                    dh[k] = dh[k] * oneMinusSf + cur[k] * sf;
+            // 3. Collectors pick up the membrane.
+            if (output) {
+                for (let c = 0; c < this.collectors.length; c++) {
+                    const ch = output[Math.min(c, output.length - 1)];
+                    if (!ch) continue;
+                    const col = this.collectors[c];
+                    const inGrid = col.gridX >= 0 && col.gridY >= 0 &&
+                                   col.gridX <= m.size && col.gridY <= m.size;
+                    ch[s] = !inGrid ? 0 : col.mode === 'displacement'
+                        ? m.displacementAt(col.gridX, col.gridY)
+                        : m.velocityAt(col.gridX, col.gridY);
                 }
             }
         }
 
-        // 5. Periodic snapshot — send smoothed display heights, not raw physics
-        this.blockCount++;
-        if (this.blockCount >= this.snapshotInterval) {
+        // 4. Send the display at the screen's rate.
+        if (++this.blockCount >= this.snapshotInterval) {
             this.blockCount = 0;
-            this.snapshotBuffer.set(dh);
-            this.port.postMessage(
-                { type: 'snapshot', heights: this.snapshotBuffer.buffer.slice(0) },
-            );
+            const frame = this.display === 'instant' ? m.instant() : m.amplitude();
+            this.port.postMessage({ type: 'snapshot', heights: frame.buffer.slice(0) });
         }
-
-        return true; // Keep processor alive
+        return true;
     }
 }
 

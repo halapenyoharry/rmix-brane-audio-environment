@@ -385,7 +385,7 @@
         // Main thread only reads height snapshots for rendering.
         let membraneWorklet = null;
         let workletSnapshot = null; // Float32Array from worklet, flat layout
-        let workletGridSize = 64;   // Physics grid resolution — controlled by physicsGridResolution slider
+        let workletGridSize = 48;   // Physics grid resolution — controlled by physicsGridResolution slider
 
         /**
          * Initialize the AudioWorklet physics engine.
@@ -689,7 +689,7 @@
 
         // Rebuild mesh + physics at new grid resolution — one job
         window.gridResolution = 100;
-        window.physicsGridResolution = 64;
+        window.physicsGridResolution = 48;
         let rebuildThrottle = null;
         let physicsRebuildThrottle = null;
         function rebuildMesh(newSize) {
@@ -755,31 +755,17 @@
 
         function initKeyboard() {
             if (keyboardGainNode) return;
-            if (!audioContext) audioContext = new AudioContext();
+            // One shared AudioContext, owned by the source manager. (Before this,
+            // the keyboard referred to an audioContext variable that no longer
+            // existed after the audio code moved into source-manager.js, so the
+            // first key press threw and no note sounded.)
+            const ctx = sourceManager.ensureAudioContext();
 
-            // Master gain → speakers + analysers
-            keyboardGainNode = audioContext.createGain();
+            // Master gain → speakers, and → the membrane through the worklet
+            keyboardGainNode = ctx.createGain();
             keyboardGainNode.gain.value = 0.3;
-            keyboardGainNode.connect(audioContext.destination);
-
-            // Setup analysers so actuators can read keyboard audio
-            if (!leftAnalyser) {
-                leftAnalyser = audioContext.createAnalyser();
-                leftAnalyser.fftSize = 256;
-                leftAnalyser.smoothingTimeConstant = 0.3;
-                rightAnalyser = audioContext.createAnalyser();
-                rightAnalyser.fftSize = 256;
-                rightAnalyser.smoothingTimeConstant = 0.3;
-                leftAudioData = new Float32Array(leftAnalyser.fftSize);
-                rightAudioData = new Float32Array(rightAnalyser.fftSize);
-            }
-
-            // Feed both analysers (mono source → both channels)
-            keyboardGainNode.connect(leftAnalyser);
-            keyboardGainNode.connect(rightAnalyser);
-
-            // Route to worklet for physics
-            initWorklet().then(() => connectSourceToWorklet(keyboardGainNode));
+            keyboardGainNode.connect(ctx.destination);
+            sourceManager.connectSourceToWorklet(keyboardGainNode);
         }
 
         function midiToFreq(pitch) {

@@ -458,6 +458,7 @@
             getAnalysers,
             getAudioData,
             getAudioContext,
+            ensureAudioContext,
             getAudioState,
             connectSourceToWorklet
         };

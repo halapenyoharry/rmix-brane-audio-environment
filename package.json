@@ -5,7 +5,7 @@
   "main": "jack-websocket-bridge.js",
   "scripts": {
     "bridge": "node jack-websocket-bridge.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/membrane.test.mjs"
   },
   "keywords": [
     "audio",

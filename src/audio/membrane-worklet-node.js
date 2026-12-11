@@ -55,7 +55,9 @@ class MembraneWorkletNode {
      */
     async init() {
         // Register the processor module
-        await this.audioContext.audioWorklet.addModule('src/audio/membrane-worklet-processor.js');
+        // A fresh URL each load: browsers keep worklet modules cached in memory
+        // across reloads, which silently runs old physics after an edit.
+        await this.audioContext.audioWorklet.addModule(`src/audio/membrane-worklet-processor.js?v=${Date.now()}`);
 
         // Create the node with correct channel counts
         this.node = new AudioWorkletNode(this.audioContext, 'membrane-worklet-processor', {
