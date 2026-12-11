@@ -14,13 +14,15 @@ export const THUMB_WIDTH = 55;
 export const THUMB_HEIGHT = 44;
 
 const HISTOGRAM_BINS = 128;
+export const DISPLACEMENT_NOISE_FLOOR = 8e-8;
+export const VELOCITY_NOISE_FLOOR = 1.5e-4;
 
 /**
  * @typedef {object} FieldEvaluator
  * @property {number} width
  * @property {number} height
  * @property {Float32Array} field
- * @property {Float64Array} power
+ * @property {Float32Array} power
  * @property {() => void} reset
  * @property {(weightsRe: Float32Array, weightsIm: Float32Array, dtFrameSeconds: number) => Float32Array} evaluateCoherent
  * @property {(weightsRe: Float32Array) => Float32Array} evaluateSnapshot
@@ -29,6 +31,7 @@ const HISTOGRAM_BINS = 128;
 /**
  * @typedef {object} DisplayGain
  * @property {(src: Float32Array, dst: Float32Array, signed: boolean, dtFrameSeconds: number) => number} normalize
+ * @property {(mode: 'displacement' | 'velocity') => void} setMode
  * @property {() => void} reset
  */
 
@@ -107,7 +110,10 @@ export function createFieldEvaluator(options) {
   const TeR = new Float64Array(W * NE);
   const TeI = new Float64Array(W * NE);
 
-  const emaPower = new Float64Array(W * H);
+  const activeNo = new Int32Array(NO);
+  const activeNe = new Int32Array(NE);
+
+  const emaPower = new Float32Array(W * H);
   const field = new Float32Array(W * H);
   let emaInitialized = false;
 
@@ -126,6 +132,18 @@ export function createFieldEvaluator(options) {
    * @returns {Float32Array}
    */
   function evaluateCoherent(weightsRe, weightsIm, dtFrameSeconds) {
+    // Sub-LSB display threshold (-66 dB below dominant active mode, < 1/8th of an 8-bit pixel step)
+    let peakMag2 = 0;
+    const wLen = M * N;
+    for (let i = 0; i < wLen; i++) {
+      const vr = weightsRe[i] || 0;
+      const vi = weightsIm[i] || 0;
+      const m2 = vr * vr + vi * vi;
+      if (m2 > peakMag2) peakMag2 = m2;
+    }
+    const cutoffMag2 = peakMag2 * 2.5e-7; // (5e-4)^2 = -66 dB
+
+    let maxActiveNo = 0;
     for (let kn = 0; kn < NO; kn++) {
       const n0 = 2 * kn;
       const baseOo = kn * MO;
@@ -134,9 +152,10 @@ export function createFieldEvaluator(options) {
         const idx = 2 * km * N + n0;
         const vr = weightsRe[idx] || 0;
         const vi = weightsIm[idx] || 0;
-        WooR[baseOo + km] = vr;
-        WooI[baseOo + km] = vi;
-        if (vr !== 0 || vi !== 0) lastOo = km + 1;
+        const keep = vr * vr + vi * vi > cutoffMag2;
+        WooR[baseOo + km] = keep ? vr : 0;
+        WooI[baseOo + km] = keep ? vi : 0;
+        if (keep) lastOo = km + 1;
       }
       limOo[kn] = lastOo;
 
@@ -146,13 +165,18 @@ export function createFieldEvaluator(options) {
         const idx = (2 * km + 1) * N + n0;
         const vr = weightsRe[idx] || 0;
         const vi = weightsIm[idx] || 0;
-        WeoR[baseEo + km] = vr;
-        WeoI[baseEo + km] = vi;
-        if (vr !== 0 || vi !== 0) lastEo = km + 1;
+        const keep = vr * vr + vi * vi > cutoffMag2;
+        WeoR[baseEo + km] = keep ? vr : 0;
+        WeoI[baseEo + km] = keep ? vi : 0;
+        if (keep) lastEo = km + 1;
       }
       limEo[kn] = lastEo;
+      if (lastOo > 0 || lastEo > 0) {
+        maxActiveNo = kn + 1;
+      }
     }
 
+    let maxActiveNe = 0;
     for (let kn = 0; kn < NE; kn++) {
       const n1 = 2 * kn + 1;
       const baseOe = kn * MO;
@@ -161,9 +185,10 @@ export function createFieldEvaluator(options) {
         const idx = 2 * km * N + n1;
         const vr = weightsRe[idx] || 0;
         const vi = weightsIm[idx] || 0;
-        WoeR[baseOe + km] = vr;
-        WoeI[baseOe + km] = vi;
-        if (vr !== 0 || vi !== 0) lastOe = km + 1;
+        const keep = vr * vr + vi * vi > cutoffMag2;
+        WoeR[baseOe + km] = keep ? vr : 0;
+        WoeI[baseOe + km] = keep ? vi : 0;
+        if (keep) lastOe = km + 1;
       }
       limOe[kn] = lastOe;
 
@@ -173,14 +198,18 @@ export function createFieldEvaluator(options) {
         const idx = (2 * km + 1) * N + n1;
         const vr = weightsRe[idx] || 0;
         const vi = weightsIm[idx] || 0;
-        WeeR[baseEe + km] = vr;
-        WeeI[baseEe + km] = vi;
-        if (vr !== 0 || vi !== 0) lastEe = km + 1;
+        const keep = vr * vr + vi * vi > cutoffMag2;
+        WeeR[baseEe + km] = keep ? vr : 0;
+        WeeI[baseEe + km] = keep ? vi : 0;
+        if (keep) lastEe = km + 1;
       }
       limEe[kn] = lastEe;
+      if (lastOe > 0 || lastEe > 0) {
+        maxActiveNe = kn + 1;
+      }
     }
 
-    // X transform over half-domain [0..HX-1], mirrored to W - 1 - x
+    // X transform over half-domain [0..HX-1], mirrored to W - 1 - x, stored [x * NO + kn] in Float64
     for (let x = 0; x < HX; x++) {
       const mx = W - 1 - x;
       const xoOff = x * MO;
@@ -188,11 +217,20 @@ export function createFieldEvaluator(options) {
       const xNo = x * NO;
       const mxNo = mx * NO;
 
-      for (let kn = 0; kn < NO; kn++) {
-        const wOo = kn * MO;
-        const wEo = kn * ME;
+      for (let kn = 0; kn < maxActiveNo; kn++) {
         const mOo = limOo[kn];
         const mEo = limEo[kn];
+        if (mOo === 0 && mEo === 0) {
+          ToR[xNo + kn] = 0;
+          ToI[xNo + kn] = 0;
+          if (mx !== x) {
+            ToR[mxNo + kn] = 0;
+            ToI[mxNo + kn] = 0;
+          }
+          continue;
+        }
+        const wOo = kn * MO;
+        const wEo = kn * ME;
         let sor = 0;
         let soi = 0;
         let ser = 0;
@@ -215,13 +253,31 @@ export function createFieldEvaluator(options) {
         }
       }
 
+      for (let kn = maxActiveNo; kn < NO; kn++) {
+        ToR[xNo + kn] = 0;
+        ToI[xNo + kn] = 0;
+        if (mx !== x) {
+          ToR[mxNo + kn] = 0;
+          ToI[mxNo + kn] = 0;
+        }
+      }
+
       const xNe = x * NE;
       const mxNe = mx * NE;
-      for (let kn = 0; kn < NE; kn++) {
-        const wOe = kn * MO;
-        const wEe = kn * ME;
+      for (let kn = 0; kn < maxActiveNe; kn++) {
         const mOe = limOe[kn];
         const mEe = limEe[kn];
+        if (mOe === 0 && mEe === 0) {
+          TeR[xNe + kn] = 0;
+          TeI[xNe + kn] = 0;
+          if (mx !== x) {
+            TeR[mxNe + kn] = 0;
+            TeI[mxNe + kn] = 0;
+          }
+          continue;
+        }
+        const wOe = kn * MO;
+        const wEe = kn * ME;
         let sor = 0;
         let soi = 0;
         let ser = 0;
@@ -243,6 +299,14 @@ export function createFieldEvaluator(options) {
           TeI[mxNe + kn] = soi - sei;
         }
       }
+      for (let kn = maxActiveNe; kn < NE; kn++) {
+        TeR[xNe + kn] = 0;
+        TeI[xNe + kn] = 0;
+        if (mx !== x) {
+          TeR[mxNe + kn] = 0;
+          TeI[mxNe + kn] = 0;
+        }
+      }
     }
 
     const dtSafe = dtFrameSeconds > 0 ? dtFrameSeconds : 1 / 60;
@@ -250,27 +314,143 @@ export function createFieldEvaluator(options) {
     const oneMinusAlpha = 1 - alpha;
     emaInitialized = true;
 
-    // Y transform over half-domain [0..HY-1], mirrored to H - 1 - y
+    // Zero-inner-loop register-hoisted Y pass for standard 40-mode bank (NO === 20 && NE === 20):
+    // always evaluates n=1..24 (kn=0..11) in registers, and adds n=25..40 (kn=12..19) in registers only when active.
+    if (NO === 20 && NE === 20 && (H & 1) === 0) {
+      const hasHighN = maxActiveNo > 12 || maxActiveNe > 12;
+      for (let y = 0; y < HY; y++) {
+        const my = H - 1 - y;
+        const yOff = y * 20;
+        const yo0 = Yo[yOff], yo1 = Yo[yOff + 1], yo2 = Yo[yOff + 2], yo3 = Yo[yOff + 3];
+        const yo4 = Yo[yOff + 4], yo5 = Yo[yOff + 5], yo6 = Yo[yOff + 6], yo7 = Yo[yOff + 7];
+        const yo8 = Yo[yOff + 8], yo9 = Yo[yOff + 9], yo10 = Yo[yOff + 10], yo11 = Yo[yOff + 11];
+
+        const ye0 = Ye[yOff], ye1 = Ye[yOff + 1], ye2 = Ye[yOff + 2], ye3 = Ye[yOff + 3];
+        const ye4 = Ye[yOff + 4], ye5 = Ye[yOff + 5], ye6 = Ye[yOff + 6], ye7 = Ye[yOff + 7];
+        const ye8 = Ye[yOff + 8], ye9 = Ye[yOff + 9], ye10 = Ye[yOff + 10], ye11 = Ye[yOff + 11];
+
+        const rowTop = y * W;
+        const rowBot = my * W;
+
+        if (!hasHighN) {
+          for (let x = 0; x < W; x++) {
+            const t = x * 20;
+            const uor =
+              ToR[t] * yo0 + ToR[t + 1] * yo1 + ToR[t + 2] * yo2 + ToR[t + 3] * yo3 +
+              ToR[t + 4] * yo4 + ToR[t + 5] * yo5 + ToR[t + 6] * yo6 + ToR[t + 7] * yo7 +
+              ToR[t + 8] * yo8 + ToR[t + 9] * yo9 + ToR[t + 10] * yo10 + ToR[t + 11] * yo11;
+            const uoi =
+              ToI[t] * yo0 + ToI[t + 1] * yo1 + ToI[t + 2] * yo2 + ToI[t + 3] * yo3 +
+              ToI[t + 4] * yo4 + ToI[t + 5] * yo5 + ToI[t + 6] * yo6 + ToI[t + 7] * yo7 +
+              ToI[t + 8] * yo8 + ToI[t + 9] * yo9 + ToI[t + 10] * yo10 + ToI[t + 11] * yo11;
+            const uer =
+              TeR[t] * ye0 + TeR[t + 1] * ye1 + TeR[t + 2] * ye2 + TeR[t + 3] * ye3 +
+              TeR[t + 4] * ye4 + TeR[t + 5] * ye5 + TeR[t + 6] * ye6 + TeR[t + 7] * ye7 +
+              TeR[t + 8] * ye8 + TeR[t + 9] * ye9 + TeR[t + 10] * ye10 + TeR[t + 11] * ye11;
+            const uei =
+              TeI[t] * ye0 + TeI[t + 1] * ye1 + TeI[t + 2] * ye2 + TeI[t + 3] * ye3 +
+              TeI[t + 4] * ye4 + TeI[t + 5] * ye5 + TeI[t + 6] * ye6 + TeI[t + 7] * ye7 +
+              TeI[t + 8] * ye8 + TeI[t + 9] * ye9 + TeI[t + 10] * ye10 + TeI[t + 11] * ye11;
+
+            const tr = uor + uer;
+            const ti = uoi + uei;
+            const topIdx = rowTop + x;
+            const eTop = oneMinusAlpha * emaPower[topIdx] + alpha * 0.5 * (tr * tr + ti * ti);
+            emaPower[topIdx] = eTop;
+            field[topIdx] = eTop > 0 ? Math.sqrt(eTop) : 0;
+
+            const br = uor - uer;
+            const bi = uoi - uei;
+            const botIdx = rowBot + x;
+            const eBot = oneMinusAlpha * emaPower[botIdx] + alpha * 0.5 * (br * br + bi * bi);
+            emaPower[botIdx] = eBot;
+            field[botIdx] = eBot > 0 ? Math.sqrt(eBot) : 0;
+          }
+        } else {
+          const yo12 = Yo[yOff + 12], yo13 = Yo[yOff + 13], yo14 = Yo[yOff + 14], yo15 = Yo[yOff + 15];
+          const yo16 = Yo[yOff + 16], yo17 = Yo[yOff + 17], yo18 = Yo[yOff + 18], yo19 = Yo[yOff + 19];
+          const ye12 = Ye[yOff + 12], ye13 = Ye[yOff + 13], ye14 = Ye[yOff + 14], ye15 = Ye[yOff + 15];
+          const ye16 = Ye[yOff + 16], ye17 = Ye[yOff + 17], ye18 = Ye[yOff + 18], ye19 = Ye[yOff + 19];
+
+          for (let x = 0; x < W; x++) {
+            const t = x * 20;
+            const uor =
+              ToR[t] * yo0 + ToR[t + 1] * yo1 + ToR[t + 2] * yo2 + ToR[t + 3] * yo3 +
+              ToR[t + 4] * yo4 + ToR[t + 5] * yo5 + ToR[t + 6] * yo6 + ToR[t + 7] * yo7 +
+              ToR[t + 8] * yo8 + ToR[t + 9] * yo9 + ToR[t + 10] * yo10 + ToR[t + 11] * yo11 +
+              ToR[t + 12] * yo12 + ToR[t + 13] * yo13 + ToR[t + 14] * yo14 + ToR[t + 15] * yo15 +
+              ToR[t + 16] * yo16 + ToR[t + 17] * yo17 + ToR[t + 18] * yo18 + ToR[t + 19] * yo19;
+            const uoi =
+              ToI[t] * yo0 + ToI[t + 1] * yo1 + ToI[t + 2] * yo2 + ToI[t + 3] * yo3 +
+              ToI[t + 4] * yo4 + ToI[t + 5] * yo5 + ToI[t + 6] * yo6 + ToI[t + 7] * yo7 +
+              ToI[t + 8] * yo8 + ToI[t + 9] * yo9 + ToI[t + 10] * yo10 + ToI[t + 11] * yo11 +
+              ToI[t + 12] * yo12 + ToI[t + 13] * yo13 + ToI[t + 14] * yo14 + ToI[t + 15] * yo15 +
+              ToI[t + 16] * yo16 + ToI[t + 17] * yo17 + ToI[t + 18] * yo18 + ToI[t + 19] * yo19;
+            const uer =
+              TeR[t] * ye0 + TeR[t + 1] * ye1 + TeR[t + 2] * ye2 + TeR[t + 3] * ye3 +
+              TeR[t + 4] * ye4 + TeR[t + 5] * ye5 + TeR[t + 6] * ye6 + TeR[t + 7] * ye7 +
+              TeR[t + 8] * ye8 + TeR[t + 9] * ye9 + TeR[t + 10] * ye10 + TeR[t + 11] * ye11 +
+              TeR[t + 12] * ye12 + TeR[t + 13] * ye13 + TeR[t + 14] * ye14 + TeR[t + 15] * ye15 +
+              TeR[t + 16] * ye16 + TeR[t + 17] * ye17 + TeR[t + 18] * ye18 + TeR[t + 19] * ye19;
+            const uei =
+              TeI[t] * ye0 + TeI[t + 1] * ye1 + TeI[t + 2] * ye2 + TeI[t + 3] * ye3 +
+              TeI[t + 4] * ye4 + TeI[t + 5] * ye5 + TeI[t + 6] * ye6 + TeI[t + 7] * ye7 +
+              TeI[t + 8] * ye8 + TeI[t + 9] * ye9 + TeI[t + 10] * ye10 + TeI[t + 11] * ye11 +
+              TeI[t + 12] * ye12 + TeI[t + 13] * ye13 + TeI[t + 14] * ye14 + TeI[t + 15] * ye15 +
+              TeI[t + 16] * ye16 + TeI[t + 17] * ye17 + TeI[t + 18] * ye18 + TeI[t + 19] * ye19;
+
+            const tr = uor + uer;
+            const ti = uoi + uei;
+            const topIdx = rowTop + x;
+            const eTop = oneMinusAlpha * emaPower[topIdx] + alpha * 0.5 * (tr * tr + ti * ti);
+            emaPower[topIdx] = eTop;
+            field[topIdx] = eTop > 0 ? Math.sqrt(eTop) : 0;
+
+            const br = uor - uer;
+            const bi = uoi - uei;
+            const botIdx = rowBot + x;
+            const eBot = oneMinusAlpha * emaPower[botIdx] + alpha * 0.5 * (br * br + bi * bi);
+            emaPower[botIdx] = eBot;
+            field[botIdx] = eBot > 0 ? Math.sqrt(eBot) : 0;
+          }
+        }
+      }
+      return field;
+    }
+
+    const no4 = maxActiveNo & ~3;
+    const ne4 = maxActiveNe & ~3;
     for (let y = 0; y < HY; y++) {
       const my = H - 1 - y;
       const yoOff = y * NO;
       const yeOff = y * NE;
       const rowTop = y * W;
       const rowBot = my * W;
-
+      const sameRow = my === y;
       for (let x = 0; x < W; x++) {
         const toOff = x * NO;
         const teOff = x * NE;
         let uor = 0;
         let uoi = 0;
-        for (let kn = 0; kn < NO; kn++) {
+        for (let kn = 0; kn < no4; kn += 4) {
+          const y0 = Yo[yoOff + kn], y1 = Yo[yoOff + kn + 1], y2 = Yo[yoOff + kn + 2], y3 = Yo[yoOff + kn + 3];
+          uor += ToR[toOff + kn] * y0 + ToR[toOff + kn + 1] * y1 + ToR[toOff + kn + 2] * y2 + ToR[toOff + kn + 3] * y3;
+          uoi += ToI[toOff + kn] * y0 + ToI[toOff + kn + 1] * y1 + ToI[toOff + kn + 2] * y2 + ToI[toOff + kn + 3] * y3;
+        }
+        for (let kn = no4; kn < maxActiveNo; kn++) {
           const yv = Yo[yoOff + kn];
           uor += ToR[toOff + kn] * yv;
           uoi += ToI[toOff + kn] * yv;
         }
+
         let uer = 0;
         let uei = 0;
-        for (let kn = 0; kn < NE; kn++) {
+        for (let kn = 0; kn < ne4; kn += 4) {
+          const y0 = Ye[yeOff + kn], y1 = Ye[yeOff + kn + 1], y2 = Ye[yeOff + kn + 2], y3 = Ye[yeOff + kn + 3];
+          uer += TeR[teOff + kn] * y0 + TeR[teOff + kn + 1] * y1 + TeR[teOff + kn + 2] * y2 + TeR[teOff + kn + 3] * y3;
+          uei += TeI[teOff + kn] * y0 + TeI[teOff + kn + 1] * y1 + TeI[teOff + kn + 2] * y2 + TeI[teOff + kn + 3] * y3;
+        }
+        for (let kn = ne4; kn < maxActiveNe; kn++) {
           const yv = Ye[yeOff + kn];
           uer += TeR[teOff + kn] * yv;
           uei += TeI[teOff + kn] * yv;
@@ -282,8 +462,7 @@ export function createFieldEvaluator(options) {
         const eTop = oneMinusAlpha * emaPower[topIdx] + alpha * 0.5 * (tr * tr + ti * ti);
         emaPower[topIdx] = eTop;
         field[topIdx] = eTop > 0 ? Math.sqrt(eTop) : 0;
-
-        if (my !== y) {
+        if (!sameRow) {
           const br = uor - uer;
           const bi = uoi - uei;
           const botIdx = rowBot + x;
@@ -459,6 +638,39 @@ export function downsampleBox(src, srcW, srcH, dst, dstW, dstH) {
   if (srcW % dstW === 0 && srcH % dstH === 0) {
     const rx = srcW / dstW;
     const ry = srcH / dstH;
+    if (rx === 4 && ry === 4) {
+      for (let dy = 0; dy < dstH; dy++) {
+        const sy = dy * 4;
+        const r0 = sy * srcW;
+        const r1 = r0 + srcW;
+        const r2 = r1 + srcW;
+        const r3 = r2 + srcW;
+        const dstRow = dy * dstW;
+        for (let dx = 0; dx < dstW; dx++) {
+          const sx = dx * 4;
+          dst[dstRow + dx] =
+            (src[r0 + sx] + src[r0 + sx + 1] + src[r0 + sx + 2] + src[r0 + sx + 3] +
+              src[r1 + sx] + src[r1 + sx + 1] + src[r1 + sx + 2] + src[r1 + sx + 3] +
+              src[r2 + sx] + src[r2 + sx + 1] + src[r2 + sx + 2] + src[r2 + sx + 3] +
+              src[r3 + sx] + src[r3 + sx + 1] + src[r3 + sx + 2] + src[r3 + sx + 3]) *
+            0.0625;
+        }
+      }
+      return dst;
+    }
+    if (rx === 2 && ry === 2) {
+      for (let dy = 0; dy < dstH; dy++) {
+        const r0 = dy * 2 * srcW;
+        const r1 = r0 + srcW;
+        const dstRow = dy * dstW;
+        for (let dx = 0; dx < dstW; dx++) {
+          const sx = dx * 2;
+          dst[dstRow + dx] =
+            (src[r0 + sx] + src[r0 + sx + 1] + src[r1 + sx] + src[r1 + sx + 1]) * 0.25;
+        }
+      }
+      return dst;
+    }
     const invArea = 1 / (rx * ry);
     for (let dy = 0; dy < dstH; dy++) {
       const sy0 = dy * ry;
@@ -511,14 +723,15 @@ export function downsampleBox(src, srcW, srcH, dst, dstW, dstH) {
  * Prevents 1-pixel actuator spikes from crushing contrast AND prevents sentence
  * pauses from amplifying near-zero background hiss.
  *
- * @param {{ noiseFloor?: number, attackSeconds?: number, releaseSeconds?: number }} [options]
+ * @param {{ noiseFloor?: number, mode?: 'displacement' | 'velocity', attackSeconds?: number, releaseSeconds?: number }} [options]
  * @returns {DisplayGain}
  */
 export function createDisplayGain(options = {}) {
-  const noiseFloor =
-    typeof options.noiseFloor === 'number' && options.noiseFloor > 0
-      ? options.noiseFloor
-      : 1e-5;
+  const explicitFloor =
+    typeof options.noiseFloor === 'number' && options.noiseFloor > 0 ? options.noiseFloor : null;
+  let noiseFloor =
+    explicitFloor ??
+    (options.mode === 'velocity' ? VELOCITY_NOISE_FLOOR : DISPLACEMENT_NOISE_FLOOR);
   const attackSeconds =
     typeof options.attackSeconds === 'number' && options.attackSeconds > 0
       ? options.attackSeconds
@@ -538,6 +751,18 @@ export function createDisplayGain(options = {}) {
   }
 
   /**
+   * @param {'displacement' | 'velocity'} mode
+   */
+  function setMode(mode) {
+    if (explicitFloor !== null) return;
+    const nextFloor = mode === 'velocity' ? VELOCITY_NOISE_FLOOR : DISPLACEMENT_NOISE_FLOOR;
+    if (nextFloor !== noiseFloor) {
+      noiseFloor = nextFloor;
+      reset();
+    }
+  }
+
+  /**
    * @param {Float32Array} src
    * @param {Float32Array} dst
    * @param {boolean} signed
@@ -548,21 +773,40 @@ export function createDisplayGain(options = {}) {
     const len = src.length;
     if (len === 0) return noiseFloor;
 
+    // Subsample large smooth fields (stride 7, coprime with 220) for fast percentile metering
+    const stride = len > 4096 ? 7 : 1;
+    let sampleCount = 0;
     let maxAbs = 0;
-    for (let i = 0; i < len; i++) {
-      const a = Math.abs(src[i]);
-      if (a > maxAbs) maxAbs = a;
+    if (signed) {
+      for (let i = 0; i < len; i += stride) {
+        const a = Math.abs(src[i]);
+        if (a > maxAbs) maxAbs = a;
+        sampleCount++;
+      }
+    } else {
+      for (let i = 0; i < len; i += stride) {
+        const a = src[i];
+        if (a > maxAbs) maxAbs = a;
+        sampleCount++;
+      }
     }
 
     let p995 = 0;
     if (maxAbs > 0) {
       bins.fill(0);
       const scaleBin = (HISTOGRAM_BINS - 1) / maxAbs;
-      for (let i = 0; i < len; i++) {
-        const b = Math.min(HISTOGRAM_BINS - 1, Math.floor(Math.abs(src[i]) * scaleBin));
-        bins[b]++;
+      if (signed) {
+        for (let i = 0; i < len; i += stride) {
+          const b = Math.min(HISTOGRAM_BINS - 1, (Math.abs(src[i]) * scaleBin) | 0);
+          bins[b]++;
+        }
+      } else {
+        for (let i = 0; i < len; i += stride) {
+          const b = Math.min(HISTOGRAM_BINS - 1, (src[i] * scaleBin) | 0);
+          bins[b]++;
+        }
       }
-      const targetRank = Math.max(1, Math.floor(len * 0.005));
+      const targetRank = Math.max(1, Math.floor(sampleCount * 0.005));
       let acc = 0;
       let chosenBin = HISTOGRAM_BINS - 1;
       for (let b = HISTOGRAM_BINS - 1; b >= 0; b--) {
@@ -606,6 +850,7 @@ export function createDisplayGain(options = {}) {
 
   return {
     normalize,
+    setMode,
     reset,
   };
 }

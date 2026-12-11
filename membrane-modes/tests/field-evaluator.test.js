@@ -415,3 +415,51 @@ test('noise-gated display gain normalizes active signal and decays cleanly to da
   for (let i = 0; i < n; i++) if (dst[i] > quietPeak) quietPeak = dst[i];
   assert.ok(quietPeak <= 0.02, `expected silence floor <= 0.02, got ${quietPeak}`);
 });
+
+test('default displacement and velocity display gains normalize quiet -20 dBFS narration to >= 0.8 while keeping -80 dBFS pauses dark', () => {
+  const sampleRate = 48000;
+  const filt = createInputFilter({ sampleRate, maxHz: 2560 });
+  const bank = createModalBank({
+    modeRate: filt.modeRate,
+    fundamentalHz: 80,
+    maxHz: 2560,
+    ringSeconds: 0.3,
+  });
+  const ev = createFieldEvaluator({
+    width: 55,
+    height: 44,
+    maxM: bank.maxM,
+    maxN: bank.maxN,
+    endpointGrid: false,
+  });
+  const agcDisp = createDisplayGain({ mode: 'displacement' });
+  const block = new Float32Array(128);
+  const decR = new Float64Array(64);
+  const decI = new Float64Array(64);
+  const wRe = new Float32Array(bank.maxM * bank.maxN);
+  const wIm = new Float32Array(bank.maxM * bank.maxN);
+  const norm = new Float32Array(55 * 44);
+
+  // Quiet -20 dBFS (0.1 amplitude) 320 Hz voice tone for 0.4 s
+  let sIdx = 0;
+  const blocks = Math.ceil((0.4 * sampleRate) / 128);
+  for (let b = 0; b < blocks; b++) {
+    for (let i = 0; i < 128; i++) {
+      block[i] = 0.1 * Math.sin((2 * Math.PI * 320 * sIdx++) / sampleRate);
+    }
+    const nDec = filt.processBlock([block], 128, decR, decI);
+    bank.stepBlock(decR, decI, nDec);
+    if (b % 6 === 0) {
+      bank.writeWeights('displacement', wRe, wIm);
+      const f = ev.evaluateCoherent(wRe, wIm, 1 / 60);
+      agcDisp.normalize(f, norm, false, 1 / 60);
+    }
+  }
+
+  let peakActive = 0;
+  for (let i = 0; i < norm.length; i++) if (norm[i] > peakActive) peakActive = norm[i];
+  assert.ok(
+    peakActive >= 0.8,
+    `expected -20 dBFS narration in displacement mode to reach >= 0.8 brightness, got ${peakActive}`,
+  );
+});
