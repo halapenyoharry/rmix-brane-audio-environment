@@ -515,7 +515,7 @@
                             sum += leftAudioData[i] + rightAudioData[i];
                         }
                         const avg = sum / (leftAudioData.length * 2);
-                        force = ((avg - 128) / 128) * window.actuatorGain;
+                        force = avg * window.actuatorGain; // float samples: silence is exactly 0 (no DC offset)
                         audioData = null;  // Skip single-channel processing below
                     }
 
@@ -525,8 +525,8 @@
                             sum += audioData[i];
                         }
                         const avg = sum / audioData.length;
-                        // Convert audio sample to force: 128 = 0, 0 = -max, 255 = +max
-                        force = ((avg - 128) / 128) * window.actuatorGain;
+                        // Audio sample is the force: -1..1, silence = 0
+                        force = avg * window.actuatorGain; // float samples: silence is exactly 0 (no DC offset)
                     }
                 }
                 
@@ -769,8 +769,8 @@
                     rightAnalyser.fftSize = 256;
                     rightAnalyser.smoothingTimeConstant = 0.3;
 
-                    leftAudioData = new Uint8Array(leftAnalyser.fftSize);
-                    rightAudioData = new Uint8Array(rightAnalyser.fftSize);
+                    leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                    rightAudioData = new Float32Array(rightAnalyser.fftSize);
                 }
 
                 // Only create source once per element
@@ -838,8 +838,8 @@
                         rightAnalyser = micInput.analyserR;
                         
                         // Alloc buffers
-                        leftAudioData = new Uint8Array(leftAnalyser.frequencyBinCount);
-                        rightAudioData = new Uint8Array(rightAnalyser.frequencyBinCount);
+                        leftAudioData = new Float32Array(leftAnalyser.frequencyBinCount);
+                        rightAudioData = new Float32Array(rightAnalyser.frequencyBinCount);
                     }
                     
                     console.log('Microphone input started');
@@ -920,8 +920,8 @@
                 splitter.connect(leftAnalyser, 0);
                 splitter.connect(rightAnalyser, 1);
 
-                leftAudioData = new Uint8Array(leftAnalyser.fftSize);
-                rightAudioData = new Uint8Array(rightAnalyser.fftSize);
+                leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                rightAudioData = new Float32Array(rightAnalyser.fftSize);
 
                 audioStream = stream;
                 tabAudioActive = true;
@@ -995,8 +995,8 @@
                 rightAnalyser.fftSize = 256;
                 rightAnalyser.smoothingTimeConstant = 0.3;
 
-                leftAudioData = new Uint8Array(leftAnalyser.fftSize);
-                rightAudioData = new Uint8Array(rightAnalyser.fftSize);
+                leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                rightAudioData = new Float32Array(rightAnalyser.fftSize);
             }
 
             // Only create source once per loop element
@@ -1026,8 +1026,8 @@
         // Update audio data from stereo channels
         function updateAudioData() {
             if (audioEnabled && leftAnalyser && rightAnalyser && leftAudioData && rightAudioData) {
-                leftAnalyser.getByteTimeDomainData(leftAudioData);
-                rightAnalyser.getByteTimeDomainData(rightAudioData);
+                leftAnalyser.getFloatTimeDomainData(leftAudioData);
+                rightAnalyser.getFloatTimeDomainData(rightAudioData);
             }
         }
 
