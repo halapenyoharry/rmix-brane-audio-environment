@@ -9,9 +9,9 @@
  */
 
 import { createInputFilter } from './input-filter.js';
-import { createModalBank } from './modal-physics.js';
+import { createModalBank, sanitizeModalParams } from './modal-physics.js';
 
-const GOLDEN_STEP = 83; // coprime with typical frame intervals (~133, ~147)
+const GOLDEN_STEP = 83; // coprime with typical frame intervals (~133, ~178)
 
 /**
  * @typedef {object} ProcessorCoreOptions
@@ -36,22 +36,23 @@ export class MembraneModesProcessorCore {
     this.postMessage = options.postMessage;
     /** @type {'strength' | 'energy' | 'snapshot'} */
     this.display = options.display ?? 'strength';
-    this.targetFps = options.targetFps ?? 45;
 
-    const maxHz = options.maxHz ?? 2560;
+    this.params = sanitizeModalParams(options);
+    this.targetFps = this.params.targetFps;
+
     this.inputFilter = createInputFilter({
       sampleRate: this.sampleRate,
-      maxHz,
+      maxHz: this.params.maxHz,
     });
 
     this.modalBank = createModalBank({
       modeRate: this.inputFilter.modeRate,
-      fundamentalHz: options.fundamentalHz ?? 80,
-      maxHz,
-      ringSeconds: options.ringSeconds ?? 0.3,
-      damping: options.damping,
-      actuator: options.actuator ?? { x: 0.38, y: 0.42 },
-      detail: options.detail ?? 'high',
+      fundamentalHz: this.params.fundamentalHz,
+      maxHz: this.params.maxHz,
+      ringSeconds: this.params.ringSeconds,
+      damping: this.params.damping,
+      actuator: this.params.actuator,
+      detail: this.params.detail,
     });
 
     this.decReal = new Float64Array(256);
@@ -119,25 +120,33 @@ export class MembraneModesProcessorCore {
       if (patch.display === 'strength' || patch.display === 'energy' || patch.display === 'snapshot') {
         this.display = patch.display;
       }
-      if (typeof patch.targetFps === 'number' && patch.targetFps >= 15 && patch.targetFps <= 144) {
-        this.targetFps = patch.targetFps;
-      }
 
       const prevGridLen = this.modalBank.maxM * this.modalBank.maxN;
-      if (patch.maxHz !== undefined) {
-        this.inputFilter.reconfigure({ maxHz: patch.maxHz });
+      const prevMaxHz = this.params.maxHz;
+      const prevInterval = this.frameInterval;
+
+      this.params = sanitizeModalParams(patch, this.params);
+      this.targetFps = this.params.targetFps;
+
+      if (this.params.maxHz !== prevMaxHz) {
+        this.inputFilter.reconfigure({ maxHz: this.params.maxHz });
       }
       this.modalBank.configure({
         modeRate: this.inputFilter.modeRate,
-        fundamentalHz: patch.fundamentalHz,
-        maxHz: patch.maxHz,
-        ringSeconds: patch.ringSeconds,
-        damping: patch.damping,
-        actuator: patch.actuator,
-        detail: patch.detail,
+        fundamentalHz: this.params.fundamentalHz,
+        maxHz: this.params.maxHz,
+        ringSeconds: this.params.ringSeconds,
+        damping: this.params.damping,
+        actuator: this.params.actuator,
+        detail: this.params.detail,
       });
 
       this.frameInterval = Math.max(1, Math.round(this.inputFilter.modeRate / this.targetFps));
+      if (this.frameInterval !== prevInterval) {
+        this.decCursor = 0;
+        this.frameIndex = 0;
+        this.nextLatch = this._latchSampleForFrame(0);
+      }
       const newGridLen = this.modalBank.maxM * this.modalBank.maxN;
       if (newGridLen !== prevGridLen) {
         this._rebuildPool();
@@ -155,6 +164,9 @@ export class MembraneModesProcessorCore {
     if (msg.type === 'reset') {
       this.inputFilter.reset();
       this.modalBank.reset();
+      this.decCursor = 0;
+      this.frameIndex = 0;
+      this.nextLatch = this._latchSampleForFrame(0);
       this.idleNotified = false;
     }
   }
@@ -274,6 +286,7 @@ if (typeof AudioWorkletProcessor !== 'undefined' && typeof registerProcessor ===
         actuator: procOpts.actuator,
         display: procOpts.display,
         detail: procOpts.detail,
+        targetFps: procOpts.targetFps,
         postMessage: (msg, transfer) => {
           if (transfer && transfer.length > 0) {
             this.port.postMessage(msg, transfer);

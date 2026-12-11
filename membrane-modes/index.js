@@ -5,7 +5,7 @@
  * thumbnail and two-finger flat-to-3D tilt. Leaves narration audio untouched.
  */
 
-import { buildModeCatalog } from './modal-physics.js';
+import { buildModeCatalog, sanitizeModalParams } from './modal-physics.js';
 import {
   FULL_WIDTH,
   FULL_HEIGHT,
@@ -49,6 +49,7 @@ const workletModuleCache = new WeakMap();
  * @property {'strength' | 'energy' | 'snapshot'} [display]
  * @property {'spectral' | 'amber'} [colour]
  * @property {'high' | 'low'} [detail]
+ * @property {number} [targetFps]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
  */
 
@@ -64,6 +65,7 @@ const workletModuleCache = new WeakMap();
  * @property {'strength' | 'energy' | 'snapshot'} [display]
  * @property {'spectral' | 'amber'} [colour]
  * @property {'high' | 'low'} [detail]
+ * @property {number} [targetFps]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
  */
 
@@ -168,23 +170,18 @@ export function createMembrane(options) {
   const audioContext = options.audioContext;
   const { sourceNode, mediaElement } = resolveSourceNode(audioContext, options.source);
 
-  let fundamentalHz = options.fundamentalHz ?? 80;
-  let maxHz = options.maxHz ?? 2560;
-  let ringSeconds = options.ringSeconds ?? 0.3;
-  /** @type {number | undefined} */
-  let damping = options.damping;
-  let actuator = {
-    x: options.actuator?.x ?? 0.38,
-    y: options.actuator?.y ?? 0.42,
-  };
+  let params = sanitizeModalParams(options);
   /** @type {'strength' | 'energy' | 'snapshot'} */
-  let display = options.display ?? 'strength';
+  let display =
+    options.display === 'energy' || options.display === 'snapshot' ? options.display : 'strength';
   /** @type {'spectral' | 'amber'} */
-  let colour = options.colour ?? 'spectral';
-  /** @type {'high' | 'low'} */
-  let detail = options.detail ?? 'high';
+  let colour = options.colour === 'amber' ? 'amber' : 'spectral';
 
-  const initialCat = buildModeCatalog({ fundamentalHz, maxHz, detail });
+  const initialCat = buildModeCatalog({
+    fundamentalHz: params.fundamentalHz,
+    maxHz: params.maxHz,
+    detail: params.detail,
+  });
   let currentMaxM = initialCat.maxM;
   let currentMaxN = initialCat.maxN;
   let modeCount = initialCat.count;
@@ -195,6 +192,10 @@ export function createMembrane(options) {
 
   /** @type {AudioWorkletNode | null} */
   let workletNode = null;
+  /** @type {HTMLCanvasElement | null} */
+  let currentFullCanvas = null;
+  /** @type {HTMLCanvasElement | null} */
+  let currentThumbCanvas = null;
   /** @type {ReturnType<typeof createWebglView> | null} */
   let webglView = null;
   /** @type {ReturnType<typeof createThumbnailView> | null} */
@@ -276,6 +277,8 @@ export function createMembrane(options) {
    */
   function ensureEvaluatorDimensions(maxM, maxN) {
     if (maxM === currentMaxM && maxN === currentMaxN) return;
+    recycleLatestBuffers();
+    weightsDirty = false;
     currentMaxM = maxM;
     currentMaxN = maxN;
     evFull = null;
@@ -417,13 +420,14 @@ export function createMembrane(options) {
         numberOfOutputs: 1,
         outputChannelCount: [1],
         processorOptions: {
-          fundamentalHz,
-          maxHz,
-          ringSeconds,
-          damping,
-          actuator,
+          fundamentalHz: params.fundamentalHz,
+          maxHz: params.maxHz,
+          ringSeconds: params.ringSeconds,
+          damping: params.damping,
+          actuator: params.actuator,
           display,
-          detail,
+          detail: params.detail,
+          targetFps: params.targetFps,
         },
       });
 
@@ -452,10 +456,19 @@ export function createMembrane(options) {
         }
 
         if (data.type === 'idle') {
+          recycleLatestBuffers();
+          weightsDirty = false;
+          viewOnlyDirty = false;
+          if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
           modeCount = data.modeCount ?? modeCount;
           isIdle = true;
           evFull?.reset();
           evMid?.reset();
+          agcFull.reset();
+          agcThumb.reset();
           normFull.fill(0);
           normThumb.fill(0);
           if (webglView) {
@@ -494,13 +507,16 @@ export function createMembrane(options) {
    * @param {HTMLCanvasElement | null} canvas
    */
   function attachFull(canvas) {
-    if (disposed) return;
+    if (disposed || canvas === currentFullCanvas) return;
+    currentFullCanvas = canvas;
     if (webglView) {
       webglView.dispose();
       webglView = null;
     }
     tiltController.attach(canvas);
     if (canvas) {
+      // Full view evaluates 220x176 and 4x4 downsamples thumbnail -> release 110x88 evMid to stay < 1 MB
+      evMid = null;
       webglView = createWebglView(canvas);
       // Upload current normFull once so immediate camera drags show current field
       const ts = tiltController.getState();
@@ -510,6 +526,9 @@ export function createMembrane(options) {
         tiltDeg: ts.tiltDeg,
         azimuthDeg: ts.azimuthDeg,
       });
+    } else {
+      // Detaching full view releases 220x176 evFull so thumbnail-only runs in ~595 KB without ghost EMA
+      evFull = null;
     }
   }
 
@@ -517,7 +536,8 @@ export function createMembrane(options) {
    * @param {HTMLCanvasElement | null} canvas
    */
   function attachThumbnail(canvas) {
-    if (disposed) return;
+    if (disposed || canvas === currentThumbCanvas) return;
+    currentThumbCanvas = canvas;
     if (thumbnailView) {
       thumbnailView.dispose();
       thumbnailView = null;
@@ -525,6 +545,8 @@ export function createMembrane(options) {
     if (canvas) {
       thumbnailView = createThumbnailView(canvas);
       thumbnailView.render(normThumb, colour, display === 'snapshot');
+    } else {
+      evMid = null;
     }
   }
 
@@ -535,30 +557,32 @@ export function createMembrane(options) {
     if (disposed || !patch || typeof patch !== 'object') return;
 
     let workletPatchNeeded = false;
-    if (typeof patch.fundamentalHz === 'number' && Number.isFinite(patch.fundamentalHz)) {
-      fundamentalHz = patch.fundamentalHz;
-      workletPatchNeeded = true;
+    const modalKeysTouched =
+      patch.fundamentalHz !== undefined ||
+      patch.maxHz !== undefined ||
+      patch.ringSeconds !== undefined ||
+      patch.damping !== undefined ||
+      patch.actuator !== undefined ||
+      patch.detail !== undefined ||
+      patch.targetFps !== undefined;
+
+    if (modalKeysTouched) {
+      const nextParams = sanitizeModalParams(patch, params);
+      if (
+        nextParams.fundamentalHz !== params.fundamentalHz ||
+        nextParams.maxHz !== params.maxHz ||
+        nextParams.ringSeconds !== params.ringSeconds ||
+        nextParams.damping !== params.damping ||
+        nextParams.actuator.x !== params.actuator.x ||
+        nextParams.actuator.y !== params.actuator.y ||
+        nextParams.detail !== params.detail ||
+        nextParams.targetFps !== params.targetFps
+      ) {
+        params = nextParams;
+        workletPatchNeeded = true;
+      }
     }
-    if (typeof patch.maxHz === 'number' && Number.isFinite(patch.maxHz)) {
-      maxHz = patch.maxHz;
-      workletPatchNeeded = true;
-    }
-    if (typeof patch.ringSeconds === 'number' && Number.isFinite(patch.ringSeconds)) {
-      ringSeconds = patch.ringSeconds;
-      if (patch.damping === undefined) damping = undefined;
-      workletPatchNeeded = true;
-    }
-    if (typeof patch.damping === 'number' && Number.isFinite(patch.damping)) {
-      damping = patch.damping;
-      workletPatchNeeded = true;
-    }
-    if (patch.actuator && typeof patch.actuator === 'object') {
-      actuator = {
-        x: typeof patch.actuator.x === 'number' ? patch.actuator.x : actuator.x,
-        y: typeof patch.actuator.y === 'number' ? patch.actuator.y : actuator.y,
-      };
-      workletPatchNeeded = true;
-    }
+
     if (
       patch.display === 'strength' ||
       patch.display === 'energy' ||
@@ -583,31 +607,30 @@ export function createMembrane(options) {
         viewOnlyDirty = true;
       }
     }
-    if (patch.detail === 'high' || patch.detail === 'low') {
-      if (patch.detail !== detail) {
-        detail = patch.detail;
-        workletPatchNeeded = true;
-      }
-    }
     if (patch.tilt && typeof patch.tilt === 'object') {
       tiltController.set(patch.tilt);
       viewOnlyDirty = true;
     }
 
     if (workletPatchNeeded) {
-      const cat = buildModeCatalog({ fundamentalHz, maxHz, detail });
+      const cat = buildModeCatalog({
+        fundamentalHz: params.fundamentalHz,
+        maxHz: params.maxHz,
+        detail: params.detail,
+      });
       modeCount = cat.count;
       if (workletNode) {
         workletNode.port.postMessage({
           type: 'configure',
           patch: {
-            fundamentalHz,
-            maxHz,
-            ringSeconds,
-            damping,
-            actuator,
+            fundamentalHz: params.fundamentalHz,
+            maxHz: params.maxHz,
+            ringSeconds: params.ringSeconds,
+            damping: params.damping,
+            actuator: params.actuator,
             display,
-            detail,
+            detail: params.detail,
+            targetFps: params.targetFps,
           },
         });
       }
@@ -624,14 +647,14 @@ export function createMembrane(options) {
   function getState() {
     const ts = tiltController.getState();
     return {
-      fundamentalHz,
-      maxHz,
-      ringSeconds,
-      damping,
-      actuator: { x: actuator.x, y: actuator.y },
+      fundamentalHz: params.fundamentalHz,
+      maxHz: params.maxHz,
+      ringSeconds: params.ringSeconds,
+      damping: params.damping,
+      actuator: { x: params.actuator.x, y: params.actuator.y },
       display,
       colour,
-      detail,
+      detail: params.detail,
       tiltDeg: ts.tiltDeg,
       azimuthDeg: ts.azimuthDeg,
       modeCount,
@@ -662,6 +685,10 @@ export function createMembrane(options) {
       thumbnailView = null;
     }
 
+    currentFullCanvas = null;
+    currentThumbCanvas = null;
+    evFull = null;
+    evMid = null;
     latestWeightsRe = null;
     latestWeightsIm = null;
 

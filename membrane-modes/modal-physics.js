@@ -70,6 +70,90 @@ function clampFinite(value, min, max, fallback) {
 }
 
 /**
+ * @typedef {object} SanitizedModalParams
+ * @property {number} fundamentalHz
+ * @property {number} maxHz
+ * @property {number} ringSeconds
+ * @property {number | undefined} damping
+ * @property {{ x: number, y: number }} actuator
+ * @property {'high' | 'low'} detail
+ * @property {number} targetFps
+ */
+
+/**
+ * Sanitize and clamp user/facade modal & frame parameters consistently across
+ * main-thread state, Layer-1 anti-alias filtering, and Layer-2 modal physics.
+ *
+ * @param {{
+ *   fundamentalHz?: number,
+ *   maxHz?: number,
+ *   ringSeconds?: number,
+ *   damping?: number,
+ *   actuator?: { x?: number, y?: number },
+ *   detail?: 'high' | 'low',
+ *   targetFps?: number,
+ * }} [patch]
+ * @param {Partial<SanitizedModalParams>} [prev]
+ * @returns {SanitizedModalParams}
+ */
+export function sanitizeModalParams(patch = {}, prev = {}) {
+  const prevF = typeof prev.fundamentalHz === 'number' ? prev.fundamentalHz : 80;
+  const fundamentalHz = clampFinite(patch.fundamentalHz, 10, 1000, prevF);
+
+  const prevMax = typeof prev.maxHz === 'number' ? prev.maxHz : 2560;
+  const maxHz =
+    patch.maxHz !== undefined
+      ? clampFinite(patch.maxHz, fundamentalHz, 12000, Math.max(fundamentalHz, prevMax))
+      : Math.max(fundamentalHz, Math.min(12000, prevMax));
+
+  const prevRing = typeof prev.ringSeconds === 'number' ? prev.ringSeconds : 0.3;
+  const ringSeconds = clampFinite(patch.ringSeconds, 0.03, 10.0, prevRing);
+
+  const maxCritDamping = 1.95 * 2 * Math.PI * fundamentalHz;
+  /** @type {number | undefined} */
+  let damping;
+  if (typeof patch.damping === 'number' && Number.isFinite(patch.damping)) {
+    damping = clampFinite(patch.damping, 0.2, maxCritDamping, 0.2);
+  } else if (patch.ringSeconds !== undefined && patch.damping === undefined) {
+    damping = undefined;
+  } else if (typeof prev.damping === 'number' && Number.isFinite(prev.damping)) {
+    damping = clampFinite(prev.damping, 0.2, maxCritDamping, prev.damping);
+  } else {
+    damping = undefined;
+  }
+
+  const prevX = typeof prev.actuator?.x === 'number' ? prev.actuator.x : 0.38;
+  const prevY = typeof prev.actuator?.y === 'number' ? prev.actuator.y : 0.42;
+  const actuator = {
+    x: clampFinite(patch.actuator?.x, 0.02, 0.98, prevX),
+    y: clampFinite(patch.actuator?.y, 0.02, 0.98, prevY),
+  };
+
+  /** @type {'high' | 'low'} */
+  const detail =
+    patch.detail === 'low'
+      ? 'low'
+      : patch.detail === 'high'
+        ? 'high'
+        : prev.detail === 'low'
+          ? 'low'
+          : 'high';
+
+  const prevFps = typeof prev.targetFps === 'number' ? prev.targetFps : 45;
+  const targetFps = clampFinite(patch.targetFps, 15, 144, prevFps);
+
+  return {
+    fundamentalHz,
+    maxHz,
+    ringSeconds,
+    damping,
+    actuator,
+    detail,
+    targetFps,
+  };
+}
+
+/**
  * Build the mode catalog for all rectangular modes (m, n) with f_mn <= effectiveMaxHz.
  *
  * @param {{ fundamentalHz?: number, maxHz?: number, detail?: 'high' | 'low' }} [options]
