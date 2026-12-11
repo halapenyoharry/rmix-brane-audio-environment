@@ -100,12 +100,36 @@ function interpolateStops(u, stops, out, offset) {
  * Sample RGBA colour for normalized scalar t ([0, 1] unsigned or [-1, 1] signed).
  *
  * @param {number} t
- * @param {'spectral' | 'amber'} scheme
+ * @param {'spectral' | 'amber' | 'wireframe'} scheme
  * @param {boolean} signed
  * @param {Uint8ClampedArray | Uint8Array} out
  * @param {number} offset
  */
 export function sampleColourRgba(t, scheme, signed, out, offset) {
+  if (scheme === 'wireframe') {
+    const mag = signed ? Math.min(1, Math.abs(t)) : Math.min(1, Math.max(0, t));
+    if (mag < 0.05) {
+      out[offset] = 17;
+      out[offset + 1] = 19;
+      out[offset + 2] = 21;
+      out[offset + 3] = 255;
+      return;
+    }
+    // 6 crisp topographic contour rings on #111315 matching spoken-ipod #e5e7eb ink + #f59e0b amber peaks
+    const phase = (mag * 6.0) % 1.0;
+    const dist = Math.abs(phase - 0.5);
+    const line = dist < 0.14 ? 1 - dist / 0.14 : 0;
+    const amberMix = Math.min(1, Math.max(0, (mag - 0.55) / 0.35));
+    const lineR = 229 + (245 - 229) * amberMix;
+    const lineG = 231 + (158 - 231) * amberMix;
+    const lineB = 235 + (11 - 235) * amberMix;
+    out[offset] = Math.round(17 + (lineR - 17) * line);
+    out[offset + 1] = Math.round(19 + (lineG - 19) * line);
+    out[offset + 2] = Math.round(21 + (lineB - 21) * line);
+    out[offset + 3] = 255;
+    return;
+  }
+
   if (!signed) {
     const stops = scheme === 'amber' ? UNSIGNED_AMBER_STOPS : UNSIGNED_SPECTRAL_STOPS;
     interpolateStops(t, stops, out, offset);
@@ -136,12 +160,13 @@ export function sampleColourRgba(t, scheme, signed, out, offset) {
 /**
  * Build (and cache) a 256 × 1 RGBA8 colour lookup table shared by WebGL2 and 2D thumbnail.
  *
- * @param {'spectral' | 'amber'} scheme
+ * @param {'spectral' | 'amber' | 'wireframe'} scheme
  * @param {boolean} signed
  * @returns {Uint8Array}
  */
 export function buildColourLut(scheme, signed) {
-  const safeScheme = scheme === 'amber' ? 'amber' : 'spectral';
+  const safeScheme =
+    scheme === 'amber' ? 'amber' : scheme === 'wireframe' ? 'wireframe' : 'spectral';
   const key = `${safeScheme}:${signed ? 'signed' : 'unsigned'}`;
   const cached = lutCache.get(key);
   if (cached) return cached;

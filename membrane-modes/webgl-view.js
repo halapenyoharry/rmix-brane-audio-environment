@@ -23,6 +23,7 @@ uniform ivec2 uGridSize;
 
 out float vHeight;
 out vec3 vNormal;
+out vec2 vUv;
 
 float fetchH(int x, int y) {
   int cx = clamp(x, 0, uGridSize.x - 1);
@@ -44,6 +45,7 @@ void main() {
   float h = fetchH(ix, iy);
   float wz = h * uReliefScale;
   vHeight = h;
+  vUv = vec2(u, v);
 
   if (uReliefScale > 0.0001) {
     float dx = 2.0 / float(uGridSize.x - 1);
@@ -65,12 +67,38 @@ precision highp float;
 uniform sampler2D uPalette;
 uniform float uSigned;
 uniform float uShadeMix;
+uniform float uWireframe;
 
 in float vHeight;
 in vec3 vNormal;
+in vec2 vUv;
 out vec4 fragColor;
 
 void main() {
+  if (uWireframe > 0.5) {
+    vec3 bg = vec3(17.0, 19.0, 21.0) / 255.0;      // spoken-ipod --ipod-bg #111315
+    vec3 ink = vec3(229.0, 231.0, 235.0) / 255.0;  // spoken-ipod --ipod-rule #e5e7eb
+    vec3 amber = vec3(245.0, 158.0, 11.0) / 255.0; // spoken-ipod --ipod-accent #f59e0b
+
+    float mag = uSigned > 0.5 ? clamp(abs(vHeight), 0.0, 1.0) : clamp(vHeight, 0.0, 1.0);
+
+    // Anti-aliased Chladni elevation contour lines via screen-space derivatives
+    float levels = mag * 6.0;
+    float cDist = abs(fract(levels - 0.5) - 0.5) / max(fwidth(levels), 1e-4);
+    float contour = smoothstep(0.03, 0.08, mag) * (1.0 - smoothstep(0.55, 1.45, cDist));
+
+    // Anti-aliased 25 x 20 3D wireframe lattice emerging smoothly as tilt increases
+    vec2 grid = vUv * vec2(25.0, 20.0);
+    vec2 gDist = abs(fract(grid - 0.5) - 0.5) / max(fwidth(grid), vec2(1e-4));
+    float latticeLine = 1.0 - smoothstep(0.45, 1.35, min(gDist.x, gDist.y));
+    float lattice = latticeLine * uShadeMix * (0.20 + 0.72 * smoothstep(0.03, 0.40, mag));
+
+    float lineAlpha = clamp(max(contour, lattice), 0.0, 1.0);
+    vec3 lineCol = mix(ink, amber, smoothstep(0.52, 0.88, mag));
+    fragColor = vec4(mix(bg, lineCol, lineAlpha), 1.0);
+    return;
+  }
+
   float t = uSigned > 0.5 ? clamp((vHeight + 1.0) * 0.5, 0.0, 1.0) : clamp(vHeight, 0.0, 1.0);
   vec3 base = texture(uPalette, vec2(t, 0.5)).rgb;
 
@@ -87,7 +115,7 @@ void main() {
 
 /**
  * @typedef {object} WebglView
- * @property {(normField: Float32Array | null, opts: { scheme: 'spectral' | 'amber', signed: boolean, tiltDeg: number, azimuthDeg: number }) => void} render
+ * @property {(normField: Float32Array | null, opts: { scheme: 'spectral' | 'amber' | 'wireframe', signed: boolean, tiltDeg: number, azimuthDeg: number }) => void} render
  * @property {() => void} dispose
  */
 
@@ -160,6 +188,7 @@ export function createWebglView(canvas, options = {}) {
   const locGridSize = gl.getUniformLocation(program, 'uGridSize');
   const locSigned = gl.getUniformLocation(program, 'uSigned');
   const locShadeMix = gl.getUniformLocation(program, 'uShadeMix');
+  const locWireframe = gl.getUniformLocation(program, 'uWireframe');
 
   const vao = gl.createVertexArray();
   const fieldTex = gl.createTexture();
@@ -199,7 +228,7 @@ export function createWebglView(canvas, options = {}) {
   let disposed = false;
 
   /**
-   * @param {'spectral' | 'amber'} scheme
+   * @param {'spectral' | 'amber' | 'wireframe'} scheme
    * @param {boolean} signed
    */
   function syncPalette(scheme, signed) {
@@ -232,7 +261,7 @@ export function createWebglView(canvas, options = {}) {
    * with updated camera tilt or colour palette at zero matrix/upload cost.
    *
    * @param {Float32Array | null} normField
-   * @param {{ scheme: 'spectral' | 'amber', signed: boolean, tiltDeg: number, azimuthDeg: number }} opts
+   * @param {{ scheme: 'spectral' | 'amber' | 'wireframe', signed: boolean, tiltDeg: number, azimuthDeg: number }} opts
    */
   function render(normField, opts) {
     if (disposed || !gl) return;
@@ -263,7 +292,7 @@ export function createWebglView(canvas, options = {}) {
     });
 
     gl.viewport(0, 0, canvas.width, canvas.height);
-    if (opts.scheme === 'amber') {
+    if (opts.scheme === 'amber' || opts.scheme === 'wireframe') {
       gl.clearColor(17 / 255, 19 / 255, 21 / 255, 1.0);
     } else {
       gl.clearColor(10 / 255, 14 / 255, 39 / 255, 1.0);
@@ -279,6 +308,7 @@ export function createWebglView(canvas, options = {}) {
     gl.uniform2i(locGridSize, gridWidth, gridHeight);
     gl.uniform1f(locSigned, opts.signed ? 1.0 : 0.0);
     gl.uniform1f(locShadeMix, cam.isFlat ? 0.0 : Math.sin((opts.tiltDeg * Math.PI) / 180));
+    gl.uniform1f(locWireframe, opts.scheme === 'wireframe' ? 1.0 : 0.0);
 
     gl.bindVertexArray(vao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * gridWidth, gridHeight - 1);

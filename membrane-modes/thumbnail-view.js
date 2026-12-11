@@ -10,7 +10,7 @@ import { buildColourLut } from './colour-map.js';
 
 /**
  * @typedef {object} ThumbnailView
- * @property {(normField: Float32Array, scheme: 'spectral' | 'amber', signed: boolean) => void} render
+ * @property {(normField: Float32Array, scheme: 'spectral' | 'amber' | 'wireframe', signed: boolean) => void} render
  * @property {() => void} dispose
  */
 
@@ -40,7 +40,7 @@ export function createThumbnailView(canvas, options = {}) {
 
   /**
    * @param {Float32Array} normField
-   * @param {'spectral' | 'amber'} scheme
+   * @param {'spectral' | 'amber' | 'wireframe'} scheme
    * @param {boolean} signed
    */
   function render(normField, scheme, signed) {
