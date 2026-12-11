@@ -385,7 +385,7 @@
         // Main thread only reads height snapshots for rendering.
         let membraneWorklet = null;
         let workletSnapshot = null; // Float32Array from worklet, flat layout
-        let workletGridSize = 32;   // Physics grid resolution — controlled by physicsGridResolution slider
+        let workletGridSize = 64;   // Physics grid resolution — controlled by physicsGridResolution slider
 
         /**
          * Initialize the AudioWorklet physics engine.
@@ -689,7 +689,7 @@
 
         // Rebuild mesh + physics at new grid resolution — one job
         window.gridResolution = 100;
-        window.physicsGridResolution = 32;
+        window.physicsGridResolution = 64;
         let rebuildThrottle = null;
         let physicsRebuildThrottle = null;
         function rebuildMesh(newSize) {

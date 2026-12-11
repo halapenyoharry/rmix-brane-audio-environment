@@ -146,7 +146,7 @@
       "height": 90,
       "min": 16,
       "max": 64,
-      "default": 32,
+      "default": 64,
       "variable": "physicsGridResolution",
       "color": "#ff44ff"
     },
