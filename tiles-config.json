@@ -28,6 +28,15 @@
       "icon": "▶"
     },
     {
+      "id": "demo-sine",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleDemo",
+      "color": "#38bdf8",
+      "icon": "∿"
+    },
+    {
       "id": "file-input",
       "type": "button",
       "width": 60,
@@ -41,9 +50,10 @@
       "type": "slider",
       "width": 160,
       "height": 90,
-      "min": 0.05,
-      "max": 0.3,
-      "default": 0.15,
+      "min": 0.001,
+      "max": 0.45,
+      "default": 0.1,
+      "curve": 3.0,
       "variable": "waveSpeed",
       "color": "#4444ff"
     },
@@ -54,7 +64,8 @@
       "height": 90,
       "min": 0,
       "max": 0.05,
-      "default": 0.01,
+      "default": 0.003,
+      "curve": 3.5,
       "variable": "damping",
       "color": "#ff4444"
     },
@@ -63,38 +74,11 @@
       "type": "slider",
       "width": 160,
       "height": 90,
-      "min": 0.5,
+      "min": 0.2,
       "max": 15.0,
       "default": 3.0,
       "variable": "actuatorGain",
       "color": "#44ff44"
-    },
-    {
-      "id": "clear-all",
-      "type": "button",
-      "width": 60,
-      "height": 60,
-      "action": "clearAll",
-      "color": "#ff5555",
-      "icon": "×"
-    },
-    {
-      "id": "fullscreen",
-      "type": "button",
-      "width": 60,
-      "height": 60,
-      "action": "toggleFullscreen",
-      "color": "#ffffff",
-      "icon": "⛶"
-    },
-    {
-      "id": "wireframe",
-      "type": "toggle",
-      "width": 60,
-      "height": 60,
-      "action": "toggleWireframe",
-      "color": "#00ffaa",
-      "icon": "⬡"
     },
     {
       "id": "grid-size",
@@ -108,12 +92,94 @@
       "color": "#aa44ff"
     },
     {
-      "id": "keyboard",
-      "type": "keyboard",
-      "width": 320,
-      "height": 100,
-      "action": "toggleKeyboard",
-      "color": "#00e5ff"
+      "id": "palette",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cyclePalette",
+      "color": "#ffffff",
+      "icon": ""
+    },
+    {
+      "id": "coupling",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleCoupling",
+      "color": "#00e5ff",
+      "icon": "BND"
+    },
+    {
+      "id": "boundary",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleBoundary",
+      "color": "#a78bfa",
+      "icon": "FIX"
+    },
+    {
+      "id": "freeze",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleFreeze",
+      "color": "#00aaff",
+      "icon": "⏸"
+    },
+    {
+      "id": "export-heightmap",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "exportHeightmap",
+      "color": "#ffaa00",
+      "icon": "📷"
+    },
+    {
+      "id": "calm",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "calmMembrane",
+      "color": "#34d399",
+      "icon": "⎯"
+    },
+    {
+      "id": "clear-all",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "clearAll",
+      "color": "#ff5555",
+      "icon": "×"
+    },
+    {
+      "id": "wireframe",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleWireframe",
+      "color": "#00ffaa",
+      "icon": "⬡"
+    },
+    {
+      "id": "labels",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleLabels",
+      "color": "#cbd5e1",
+      "icon": "LBL"
+    },
+    {
+      "id": "fullscreen",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "toggleFullscreen",
+      "color": "#ffffff",
+      "icon": "⛶"
     },
     {
       "id": "mini-membrane",
@@ -121,6 +187,14 @@
       "width": 120,
       "height": 120,
       "resizable": true
+    },
+    {
+      "id": "keyboard",
+      "type": "keyboard",
+      "width": 320,
+      "height": 100,
+      "action": "toggleKeyboard",
+      "color": "#00e5ff"
     }
   ],
   "actuatorProperties": {
@@ -141,7 +215,10 @@
     }
   },
   "membraneGradient": {
-    "range": [-10, 10],
+    "range": [
+      -10,
+      10
+    ],
     "colorScale": "interpolateSpectral"
   }
 }

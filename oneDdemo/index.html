@@ -89,7 +89,7 @@
         </div>
         <div class="scene">
             <div class="scene-label">DRIVER (coupled)</div>
-            <div class="scene-desc">glue coupling — membrane IS the ball surface</div>
+            <div class="scene-desc">glue coupling — 2-unit physical layer between ball and membrane</div>
             <canvas id="driver-canvas"></canvas>
         </div>
     </div>
@@ -116,7 +116,7 @@
     import { createMembrane, stepMembrane } from './membrane-1d.js';
     import { sphereFootprint } from './actuator-sphere.js';
     import { applyCollision } from './coupling-collision.js';
-    import { applyGlue } from './coupling-glue.js';
+    import { createGlue, applyGlue } from './coupling-glue.js';
 
     // --- Physics parameters ---
     const N = 200;
@@ -141,6 +141,7 @@
     // --- State ---
     const malletMem = createMembrane(N);
     const driverMem = createMembrane(N);
+    const glue = createGlue(N);
     const actuatorX = Math.floor(N / 2);
 
     const malletCanvas = document.getElementById('mallet-canvas');
@@ -155,7 +156,7 @@
         canvas.height = rect.height * devicePixelRatio;
     }
 
-    function drawScene(ctx, canvas, mem, footprint, signal, radius, mode) {
+    function drawScene(ctx, canvas, mem, footprint, signal, radius, mode, glueState) {
         const w = canvas.width;
         const h = canvas.height;
         const midY = h * 0.55;
@@ -184,6 +185,53 @@
             ctx.arc(cx, ballCenterY, ballRadius, 0, Math.PI * 2);
             ctx.fillStyle = 'rgba(255, 68, 102, 0.6)';
             ctx.fill();
+        }
+
+        // Glue material — drawn as a filled region between its top and bottom surfaces
+        if (glueState && footprint.indices.length > 0) {
+            ctx.fillStyle = 'rgba(0, 255, 160, 0.25)';
+            ctx.beginPath();
+            let started = false;
+            const gluePoints = [];
+
+            // Collect contiguous glue points
+            for (let j = 0; j < footprint.indices.length; j++) {
+                const i = footprint.indices[j];
+                if (!glueState.exists[i]) continue;
+                gluePoints.push({ x: i * scaleX, top: midY - glueState.topHeights[i] * scaleY, bottom: midY - glueState.bottomHeights[i] * scaleY });
+            }
+
+            if (gluePoints.length > 0) {
+                // Draw filled shape: top surface left-to-right, bottom surface right-to-left
+                ctx.beginPath();
+                ctx.moveTo(gluePoints[0].x, gluePoints[0].top);
+                for (let k = 1; k < gluePoints.length; k++) {
+                    ctx.lineTo(gluePoints[k].x, gluePoints[k].top);
+                }
+                for (let k = gluePoints.length - 1; k >= 0; k--) {
+                    ctx.lineTo(gluePoints[k].x, gluePoints[k].bottom);
+                }
+                ctx.closePath();
+                ctx.fill();
+
+                // Top edge
+                ctx.strokeStyle = 'rgba(0, 255, 160, 0.6)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(gluePoints[0].x, gluePoints[0].top);
+                for (let k = 1; k < gluePoints.length; k++) {
+                    ctx.lineTo(gluePoints[k].x, gluePoints[k].top);
+                }
+                ctx.stroke();
+
+                // Bottom edge
+                ctx.beginPath();
+                ctx.moveTo(gluePoints[0].x, gluePoints[0].bottom);
+                for (let k = 1; k < gluePoints.length; k++) {
+                    ctx.lineTo(gluePoints[k].x, gluePoints[k].bottom);
+                }
+                ctx.stroke();
+            }
         }
 
         // Membrane — drawn on top
@@ -266,7 +314,7 @@
             stepMembrane(malletMem, waveSpeed, damping, dt);
 
             const driverFoot = sphereFootprint(signal, radius, actuatorX, N, signalVelocity);
-            applyGlue(driverMem, driverFoot);
+            applyGlue(driverMem, driverFoot, glue);
             stepMembrane(driverMem, waveSpeed, damping, dt);
         }
 
@@ -274,8 +322,8 @@
         const malletFootRender = sphereFootprint(signal, radius, actuatorX, N, 0);
         const driverFootRender = sphereFootprint(signal, radius, actuatorX, N, signalVelocity);
 
-        drawScene(malletCtx, malletCanvas, malletMem, malletFootRender, signal, radius, 'collision');
-        drawScene(driverCtx, driverCanvas, driverMem, driverFootRender, signal, radius, 'glue');
+        drawScene(malletCtx, malletCanvas, malletMem, malletFootRender, signal, radius, 'collision', null);
+        drawScene(driverCtx, driverCanvas, driverMem, driverFootRender, signal, radius, 'glue', glue);
     }
 
     requestAnimationFrame(animate);

@@ -1,0 +1,611 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>membrane view — 220 × 176 modal brane</title>
+    <style>
+      :root {
+        --bg: #111315;
+        --surface: #171a1e;
+        --ink: #e5e7eb;
+        --muted: #9ca3af;
+        --rule: #e5e7eb;
+        --subtle: rgba(229, 231, 235, 0.24);
+        --accent: #f59e0b;
+        --accent-ink: #111315;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--ink);
+        font-family:
+          'Atkinson Hyperlegible',
+          'Lexend',
+          'OpenDyslexic Nerd Font',
+          ui-sans-serif,
+          system-ui,
+          sans-serif;
+        padding: 20px;
+        display: flex;
+        justify-content: center;
+      }
+
+      .shell {
+        width: 100%;
+        max-width: 820px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+
+      .header-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 10px;
+        border-bottom: 2px solid var(--rule);
+      }
+
+      .header-bar h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      .status-line {
+        font-size: 13px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .views-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        align-items: flex-start;
+      }
+
+      .screen-frame {
+        border: 2px solid var(--rule);
+        border-radius: 12px;
+        background: var(--surface);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .screen-rail {
+        height: 30px;
+        padding: 0 10px;
+        border-bottom: 1px solid var(--subtle);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+      }
+
+      .full-stage {
+        width: 440px;
+        height: 352px;
+        max-width: 100%;
+        aspect-ratio: 5 / 4;
+        display: block;
+        background: #0a0e27;
+        cursor: grab;
+        outline: none;
+      }
+
+      .full-stage.native-1x {
+        width: 220px;
+        height: 176px;
+      }
+
+      .full-stage:focus-visible {
+        outline: 2px dashed var(--accent);
+        outline-offset: -4px;
+      }
+
+      .thumb-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 190px;
+      }
+
+      .thumb-box {
+        padding: 12px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .thumb-canvas {
+        width: 55px;
+        height: 44px;
+        border: 1px solid var(--rule);
+        image-rendering: pixelated;
+        background: #0a0e27;
+        flex: none;
+      }
+
+      .hint {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--muted);
+      }
+
+      .controls-card {
+        border: 2px solid var(--rule);
+        border-radius: 12px;
+        padding: 14px;
+        background: var(--surface);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .control-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .row-label {
+        min-width: 96px;
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+
+      button,
+      .file-label {
+        appearance: none;
+        border: 1.5px solid var(--rule);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--ink);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 5px 10px;
+        cursor: pointer;
+      }
+
+      button[aria-pressed='true'],
+      button.active {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+      }
+
+      button:focus-visible,
+      .file-label:focus-within {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      input[type='file'] {
+        display: none;
+      }
+
+      input[type='range'] {
+        accent-color: var(--accent);
+        width: 150px;
+      }
+
+      audio {
+        width: 100%;
+        height: 34px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header-bar">
+        <h1>membrane view (220 × 176)</h1>
+        <div class="status-line" id="status-line">1,602 modes · flat 0° · idle</div>
+      </header>
+
+      <section class="views-row">
+        <div class="screen-frame">
+          <div class="screen-rail">
+            <span>Full · 220 × 176</span>
+            <span id="tilt-readout">tilt 0° · az 0°</span>
+            <span>
+              <button type="button" id="btn-size-toggle" style="padding:2px 7px;font-size:11px">
+                2×
+              </button>
+              <button type="button" id="btn-flat-reset" style="padding:2px 7px;font-size:11px">
+                Flat
+              </button>
+            </span>
+          </div>
+          <canvas
+            id="full-canvas"
+            class="full-stage"
+            width="440"
+            height="352"
+            aria-label="220 by 176 modal membrane view"
+          ></canvas>
+        </div>
+
+        <div class="thumb-panel">
+          <div class="screen-frame">
+            <div class="screen-rail">
+              <span>Thumbnail · 55 × 44</span>
+            </div>
+            <div class="thumb-box">
+              <canvas
+                id="thumb-canvas"
+                class="thumb-canvas"
+                width="55"
+                height="44"
+                aria-label="55 by 44 membrane thumbnail"
+              ></canvas>
+              <div class="hint">
+                Same moment, anti-aliased 4×4 energy box integral.
+              </div>
+            </div>
+          </div>
+
+          <div class="hint">
+            <strong>Tilt into 3D:</strong> two-finger drag (touch or trackpad scroll) over the
+            full view, or click it and use arrow keys. Drag down (or press <code>0</code> /
+            <code>Flat</code>) to dock back to flat.
+          </div>
+        </div>
+      </section>
+
+      <section class="controls-card">
+        <div class="control-row">
+          <span class="row-label">Audio</span>
+          <button type="button" data-loop="../demo-loops/bass.wav">Bass loop</button>
+          <button type="button" data-loop="../demo-loops/drums.wav">Drums loop</button>
+          <button type="button" data-loop="../demo-loops/kick.wav">Kick loop</button>
+          <button type="button" data-vowel="cycle">Vowels /i-e-a-o-u/</button>
+          <button type="button" data-vowel="i">/i/</button>
+          <button type="button" data-vowel="e">/e/</button>
+          <button type="button" data-vowel="a">/a/</button>
+          <button type="button" data-vowel="o">/o/</button>
+          <button type="button" data-vowel="u">/u/</button>
+          <label class="file-label">
+            Local file
+            <input type="file" id="file-picker" accept="audio/*" />
+          </label>
+          <button type="button" id="btn-stop">Pause</button>
+        </div>
+
+        <audio id="audio-player" controls loop preload="none"></audio>
+
+        <div class="control-row">
+          <span class="row-label">Display</span>
+          <button type="button" data-display="strength" aria-pressed="true">
+            Strength (RMS u)
+          </button>
+          <button type="button" data-display="energy" aria-pressed="false">
+            Energy (RMS v · vowels)
+          </button>
+          <button type="button" data-display="snapshot" aria-pressed="false">
+            Snapshot (signed u)
+          </button>
+        </div>
+
+        <div class="control-row">
+          <span class="row-label">Colour</span>
+          <button type="button" data-colour="spectral" aria-pressed="true">
+            Spectral
+          </button>
+          <button type="button" data-colour="amber" aria-pressed="false">
+            Amber
+          </button>
+          <button type="button" data-colour="wireframe" aria-pressed="false">
+            Wireframe
+          </button>
+
+          <span class="row-label" style="min-width:64px;margin-left:12px">Detail</span>
+          <button type="button" data-detail="high" aria-pressed="true">High (1,602)</button>
+          <button type="button" data-detail="low" aria-pressed="false">Low (~403)</button>
+        </div>
+
+        <div class="control-row">
+          <span class="row-label">Actuator</span>
+          <button type="button" data-act="0.38,0.42" aria-pressed="true">
+            Off-centre (0.38, 0.42)
+          </button>
+          <button type="button" data-act="0.50,0.50" aria-pressed="false">
+            Centre (0.50, 0.50)
+          </button>
+          <button type="button" data-act="0.22,0.28" aria-pressed="false">
+            Corner (0.22, 0.28)
+          </button>
+        </div>
+
+        <div class="control-row">
+          <span class="row-label">Tuning</span>
+          <label class="hint">
+            f₁₁
+            <input type="range" id="slider-f11" min="40" max="160" step="1" value="80" />
+            <span id="val-f11">80 Hz</span>
+          </label>
+          <label class="hint" style="margin-left:14px">
+            Ring T₆₀
+            <input type="range" id="slider-ring" min="0.08" max="1.2" step="0.02" value="0.30" />
+            <span id="val-ring">0.30 s</span>
+          </label>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { createMembrane } from './index.js';
+
+      const fullCanvas = /** @type {HTMLCanvasElement} */ (document.getElementById('full-canvas'));
+      const thumbCanvas = /** @type {HTMLCanvasElement} */ (document.getElementById('thumb-canvas'));
+      const audioEl = /** @type {HTMLAudioElement} */ (document.getElementById('audio-player'));
+      const statusLine = /** @type {HTMLElement} */ (document.getElementById('status-line'));
+      const tiltReadout = /** @type {HTMLElement} */ (document.getElementById('tilt-readout'));
+
+      /** @type {AudioContext | null} */
+      let audioContext = null;
+      /** @type {ReturnType<typeof createMembrane> | null} */
+      let membrane = null;
+      /** @type {string | null} */
+      let activeBlobUrl = null;
+
+      const VOWEL_FORMANTS = {
+        i: [270, 2290],
+        e: [530, 1840],
+        a: [730, 1090],
+        o: [570, 840],
+        u: [300, 870],
+      };
+
+      function ensureMembrane() {
+        if (!audioContext) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          audioContext = new Ctx();
+        }
+        if (!membrane) {
+          membrane = createMembrane({
+            audioContext,
+            source: audioEl,
+          });
+          membrane.attachFull(fullCanvas);
+          membrane.attachThumbnail(thumbCanvas);
+        }
+        if (audioContext.state === 'suspended') {
+          audioContext.resume();
+        }
+        return membrane;
+      }
+
+      /**
+       * Synthesize a clean 16-bit mono 48 kHz WAV Blob URL for spoken vowel testing
+       * so vowels flow through the exact same HTMLMediaElement -> MediaElementSource path.
+       *
+       * @param {'i'|'e'|'a'|'o'|'u'|'cycle'} kind
+       */
+      function buildVowelWavUrl(kind) {
+        const sr = 48000;
+        const seq = kind === 'cycle' ? ['i', 'e', 'a', 'o', 'u'] : [kind];
+        const segSec = kind === 'cycle' ? 0.55 : 1.5;
+        const totalSamples = Math.floor(sr * segSec * seq.length);
+        const pcm = new Float32Array(totalSamples);
+
+        let cursor = 0;
+        for (const vKey of seq) {
+          const [f1, f2] = VOWEL_FORMANTS[vKey];
+          const segLen = Math.floor(sr * segSec);
+          const harmonics = [];
+          let norm = 0;
+          for (let h = 1; h <= 21; h++) {
+            const f = h * 120;
+            if (f > 2560) break;
+            const g = 1 / (1 + ((f - f1) / 70) ** 2) + 0.85 / (1 + ((f - f2) / 90) ** 2);
+            harmonics.push({ f, g });
+            norm += g * g;
+          }
+          norm = Math.sqrt(norm);
+
+          for (let n = 0; n < segLen && cursor < totalSamples; n++, cursor++) {
+            const t = cursor / sr;
+            let env = 1.0;
+            if (kind === 'cycle') {
+              const fade = Math.min(n, segLen - 1 - n) / (0.03 * sr);
+              env = Math.min(1, Math.max(0, fade));
+            }
+            let s = 0;
+            for (let i = 0; i < harmonics.length; i++) {
+              s += (harmonics[i].g / norm) * Math.sin(2 * Math.PI * harmonics[i].f * t + i * 0.4);
+            }
+            pcm[cursor] = s * env * 0.45;
+          }
+        }
+
+        const wavBuf = new ArrayBuffer(44 + totalSamples * 2);
+        const view = new DataView(wavBuf);
+        const writeAscii = (off, str) => {
+          for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+        };
+        writeAscii(0, 'RIFF');
+        view.setUint32(4, 36 + totalSamples * 2, true);
+        writeAscii(8, 'WAVE');
+        writeAscii(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sr, true);
+        view.setUint32(28, sr * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeAscii(36, 'data');
+        view.setUint32(40, totalSamples * 2, true);
+        for (let i = 0; i < totalSamples; i++) {
+          const clamped = Math.max(-1, Math.min(1, pcm[i]));
+          view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+        }
+        return URL.createObjectURL(new Blob([wavBuf], { type: 'audio/wav' }));
+      }
+
+      function clearActiveSourceButtons() {
+        document
+          .querySelectorAll('[data-loop], [data-vowel]')
+          .forEach((b) => b.classList.remove('active'));
+      }
+
+      async function playUrl(url) {
+        ensureMembrane();
+        audioEl.src = url;
+        audioEl.loop = true;
+        await audioEl.play();
+      }
+
+      document.querySelectorAll('[data-loop]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          clearActiveSourceButtons();
+          btn.classList.add('active');
+          const url = btn.getAttribute('data-loop');
+          if (url) await playUrl(url);
+        });
+      });
+
+      document.querySelectorAll('[data-vowel]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          clearActiveSourceButtons();
+          btn.classList.add('active');
+          const kind = /** @type {any} */ (btn.getAttribute('data-vowel'));
+          if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+          activeBlobUrl = buildVowelWavUrl(kind);
+          await playUrl(activeBlobUrl);
+        });
+      });
+
+      document.getElementById('file-picker')?.addEventListener('change', async (ev) => {
+        const input = /** @type {HTMLInputElement} */ (ev.target);
+        const file = input.files?.[0];
+        if (!file) return;
+        clearActiveSourceButtons();
+        if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+        activeBlobUrl = URL.createObjectURL(file);
+        await playUrl(activeBlobUrl);
+      });
+
+      document.getElementById('btn-stop')?.addEventListener('click', () => {
+        audioEl.pause();
+        clearActiveSourceButtons();
+      });
+
+      function bindRadioGroup(attr, applyFn) {
+        const buttons = [...document.querySelectorAll(`[${attr}]`)];
+        for (const btn of buttons) {
+          btn.addEventListener('click', () => {
+            for (const b of buttons) b.setAttribute('aria-pressed', String(b === btn));
+            const val = btn.getAttribute(attr);
+            if (val) applyFn(val);
+          });
+        }
+      }
+
+      bindRadioGroup('data-display', (val) => {
+        ensureMembrane().set({ display: /** @type {any} */ (val) });
+      });
+
+      bindRadioGroup('data-colour', (val) => {
+        ensureMembrane().set({ colour: /** @type {any} */ (val) });
+      });
+
+      bindRadioGroup('data-detail', (val) => {
+        ensureMembrane().set({ detail: /** @type {any} */ (val) });
+      });
+
+      bindRadioGroup('data-act', (val) => {
+        const [x, y] = val.split(',').map(Number);
+        ensureMembrane().set({ actuator: { x, y } });
+      });
+
+      const f11Slider = /** @type {HTMLInputElement} */ (document.getElementById('slider-f11'));
+      const f11Val = /** @type {HTMLElement} */ (document.getElementById('val-f11'));
+      f11Slider.addEventListener('input', () => {
+        const hz = Number(f11Slider.value);
+        f11Val.textContent = `${hz} Hz`;
+        ensureMembrane().set({ fundamentalHz: hz, maxHz: 32 * hz });
+      });
+
+      const ringSlider = /** @type {HTMLInputElement} */ (document.getElementById('slider-ring'));
+      const ringVal = /** @type {HTMLElement} */ (document.getElementById('val-ring'));
+      ringSlider.addEventListener('input', () => {
+        const sec = Number(ringSlider.value);
+        ringVal.textContent = `${sec.toFixed(2)} s`;
+        ensureMembrane().set({ ringSeconds: sec });
+      });
+
+      document.getElementById('btn-flat-reset')?.addEventListener('click', () => {
+        ensureMembrane().set({ tilt: { tiltDeg: 0, azimuthDeg: 0 } });
+      });
+
+      const sizeBtn = /** @type {HTMLButtonElement} */ (document.getElementById('btn-size-toggle'));
+      sizeBtn.addEventListener('click', () => {
+        const is1x = fullCanvas.classList.toggle('native-1x');
+        sizeBtn.textContent = is1x ? '1×' : '2×';
+        if (membrane) {
+          const st = membrane.getState();
+          membrane.set({ tilt: { tiltDeg: st.tiltDeg, azimuthDeg: st.azimuthDeg } });
+        }
+      });
+
+      // Initialize passive rest render on load (AudioContext resumes on user gesture / play)
+      ensureMembrane();
+
+      setInterval(() => {
+        if (!membrane) return;
+        const st = membrane.getState();
+        const tilt = Math.round(st.tiltDeg);
+        const az = Math.round(((st.azimuthDeg % 360) + 360) % 360);
+        tiltReadout.textContent = `tilt ${tilt}° · az ${az}°`;
+        statusLine.textContent = `${st.modeCount.toLocaleString()} modes · ${
+          tilt === 0 ? 'flat 0°' : `3D ${tilt}°`
+        } · ${st.isIdle ? 'idle' : 'active'}`;
+      }, 120);
+
+      // Expose deterministic hook for headless smoke & performance check
+      window.__membraneDemo = {
+        get membrane() {
+          return ensureMembrane();
+        },
+        get audioContext() {
+          ensureMembrane();
+          return audioContext;
+        },
+        audioEl,
+        fullCanvas,
+        thumbCanvas,
+        playLoop: (url) => playUrl(url),
+        playVowel: async (kind) => {
+          if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+          activeBlobUrl = buildVowelWavUrl(kind);
+          await playUrl(activeBlobUrl);
+        },
+        stopAudio: () => audioEl.pause(),
+      };
+    </script>
+  </body>
+</html>
