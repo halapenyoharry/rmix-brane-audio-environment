@@ -91,9 +91,13 @@
 
         .tile-label {
             position: absolute;
-            bottom: -20px;
+            top: calc(100% + 4px);
             left: 50%;
             transform: translateX(-50%);
+            width: max-content;
+            max-width: 72px;
+            white-space: normal;
+            word-wrap: break-word;
             text-align: center;
             font-family: 'Atkinson Hyperlegible', 'Lexend', -apple-system, BlinkMacSystemFont, sans-serif;
             font-size: 10px;
@@ -104,11 +108,14 @@
             border: 1px solid rgba(0, 229, 255, 0.22);
             border-radius: 4px;
             padding: 2px 5px;
-            white-space: nowrap;
             opacity: 0;
             transition: opacity 0.2s;
             pointer-events: none;
             letter-spacing: 0.3px;
+        }
+
+        .control-tile.wide-tile .tile-label {
+            max-width: 138px;
         }
 
         #controls-container.labels-visible .tile-label,
@@ -375,16 +382,16 @@
             }
         });
 
-        // Lighting optimized for Harold's colors
-        const ambientLight = new THREE.AmbientLight(0x1a237e, 0.4);
+        // Neutral lighting so chosen sphere colors stay true alongside midnight background
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.48);
         scene.add(ambientLight);
 
-        const directionalLight = new THREE.DirectionalLight(0x00e5ff, 0.6);
+        const directionalLight = new THREE.DirectionalLight(0xe2f1ff, 0.68);
         directionalLight.position.set(100, 100, 50);
         scene.add(directionalLight);
 
         // 3D Membrane
-        let gridSize = 100;
+        let gridSize = 150;
         const membraneSize = 200;
         let geometry = new THREE.PlaneGeometry(membraneSize, membraneSize, gridSize, gridSize);
 
@@ -475,7 +482,7 @@
             `,
             transparent: false,
             side: THREE.DoubleSide,
-            wireframe: false,
+            wireframe: true,
             depthWrite: true,
             depthTest: true
         });
@@ -488,15 +495,16 @@
         const physics = new MembranePhysics({
             gridSize: gridSize,
             membraneSize: membraneSize,
-            waveSpeed: 0.3,
-            damping: 0.00265,
+            waveSpeed: 0.193,
+            damping: 0.02217,
             boundaryType: 'fixed'
         });
 
         // Initialize UI variables on window for D3 binding
         window.waveSpeed = physics.waveSpeed;
         window.damping = physics.damping;
-        window.actuatorGain = 3.0; // Use window directly for gain
+        window.actuatorGain = 15.0; // Midpoint of 0..30 slider range
+        window.ballOpacity = 0.68;
 
         function initializeArrays() {
             physics.initializeArrays();
@@ -531,11 +539,24 @@
         let micInput = null;
         let micActive = false;
 
-        // Demo loops
+        // Demo loops (kick first as the clearest transient probe for the membrane)
         let loopAudioElement = null;
         let loopAudioSource = null; // Track if we've created source
         let currentLoopIndex = 0;
-        const demoLoops = ['bass.wav', 'drums.wav', 'kick.wav', 'snare.wav'];
+        const demoLoops = ['kick.wav', 'drums.wav', 'snare.wav', 'bass.wav'];
+
+        // Actuator ball color palette
+        const BALL_COLORS = [
+            { id: 'ruby',     name: 'Ruby',     hex: '#ff3b5c' },
+            { id: 'amber',    name: 'Amber',    hex: '#ffb020' },
+            { id: 'cyan',     name: 'Cyan',     hex: '#00e5ff' },
+            { id: 'violet',   name: 'Violet',   hex: '#c084fc' },
+            { id: 'emerald',  name: 'Emerald',  hex: '#10b981' },
+            { id: 'pearl',    name: 'Pearl',    hex: '#f8fafc' },
+            { id: 'obsidian', name: 'Obsidian', hex: '#334155' },
+            { id: 'auto',     name: 'By Size',  hex: null }
+        ];
+        let ballColorIndex = 0;
 
         // Audio output for collectors
         let outputContext = null;
@@ -594,6 +615,7 @@
                 this.lastDisplacement = 0;
                 this.glueState = null;
                 this.baseSize = 2.0;
+                this.autoColor = new THREE.Color();
                 this.baseColor = new THREE.Color();
 
                 // Deterministic sphere size from position (15-50mm -> 4.5-8.5 world units)
@@ -604,11 +626,25 @@
                 if (mapper) {
                     const freq = mapper.sizeToFrequency(randomSize);
                     const hue = mapper.frequencyToColor(freq);
-                    this.baseColor.setHSL(hue / 360, 1.0, 0.5);
+                    this.autoColor.setHSL(hue / 360, 1.0, 0.5);
                 } else {
-                    if (channel === 'left') this.baseColor.setHex(0xff00ff);
-                    else if (channel === 'right') this.baseColor.setHex(0x00ffff);
-                    else this.baseColor.setHex(0xffff00);
+                    if (channel === 'left') this.autoColor.setHex(0xff00ff);
+                    else if (channel === 'right') this.autoColor.setHex(0x00ffff);
+                    else this.autoColor.setHex(0xffff00);
+                }
+                this.baseColor.copy(this.resolveColor());
+            }
+
+            resolveColor() {
+                const entry = BALL_COLORS[ballColorIndex];
+                return entry && entry.hex ? new THREE.Color(entry.hex) : this.autoColor.clone();
+            }
+
+            applyBallStyle() {
+                this.baseColor.copy(this.resolveColor());
+                if (this.visual && this.visual.material) {
+                    this.visual.material.color.copy(this.baseColor);
+                    this.visual.material.emissive.copy(this.baseColor);
                 }
             }
 
@@ -627,7 +663,7 @@
                 if (demoMode) {
                     isDemo = true;
                     const t = performance.now() * 0.001;
-                    targetDisp = Math.sin(t * 2.2 + this.demoPhase) * 0.42 * (window.actuatorGain / 3.0);
+                    targetDisp = Math.sin(t * 2.2 + this.demoPhase) * 0.42 * (window.actuatorGain / 15.0);
                 } else if (audioEnabled && leftAudioData && rightAudioData) {
                     let sum = 0;
                     const lenL = leftAudioData.length;
@@ -687,7 +723,15 @@
                     this.visual.position.y = this.worldRadius + memHeight * waveH;
                 }
 
-                this.visual.material.opacity = 0.65 + (this.currentAmplitude * 0.32);
+                const baseOp = Math.max(0, Math.min(1, Number(window.ballOpacity)));
+                if (baseOp <= 0.005) {
+                    this.visual.material.opacity = 0;
+                    this.visual.material.visible = false;
+                } else {
+                    this.visual.material.visible = true;
+                    this.visual.material.opacity = Math.min(1.0, baseOp * (0.85 + this.currentAmplitude * 0.15));
+                    this.visual.material.depthWrite = baseOp >= 0.99;
+                }
             }
         }
 
@@ -803,7 +847,7 @@
             clearCollectors();
             physics.reset();
             updateMeshFromPhysics();
-            setTileLabel('demo-loops', 'Demo Loop');
+            setTileLabel('demo-loops', 'Demo: Kick');
             updateToggleStates();
         }
 
@@ -817,7 +861,7 @@
                     loopAudioElement.pause();
                     loopAudioElement.currentTime = 0;
                     currentLoopIndex = 0;
-                    setTileLabel('demo-loops', 'Demo Loop');
+                    setTileLabel('demo-loops', 'Demo: Kick');
                 }
             }
             updateToggleStates();
@@ -875,6 +919,36 @@
             return pal;
         }
 
+        function ballColorTileHex(entry) {
+            return entry.hex || '#38bdf8';
+        }
+
+        function ballColorSwatchCss(entry) {
+            if (!entry.hex) {
+                return 'conic-gradient(#ff3b5c, #ffb020, #10b981, #00e5ff, #c084fc, #ff3b5c)';
+            }
+            return `radial-gradient(circle at 32% 30%, #ffffff 0%, ${entry.hex} 48%, #090d16 100%)`;
+        }
+
+        function cycleBallColor() {
+            ballColorIndex = (ballColorIndex + 1) % BALL_COLORS.length;
+            const entry = BALL_COLORS[ballColorIndex];
+            actuators.forEach(a => a.applyBallStyle());
+            updateMiniMembrane();
+            const btn = document.querySelector('#tile-ball-color .ball-color-btn');
+            if (btn && btn.ballSwatch) {
+                const tileHex = ballColorTileHex(entry);
+                btn.ballSwatch.style.background = ballColorSwatchCss(entry);
+                btn.style.borderColor = tileHex;
+                btn.style.color = tileHex;
+                btn.title = `Ball color: ${entry.name} (click for next)`;
+                const visual = btn.parentElement;
+                if (visual && visual.tileData) visual.tileData.color = tileHex;
+            }
+            setTileLabel('ball-color', `Ball: ${entry.name}`);
+            return entry;
+        }
+
         function exportHeightmap(download = true) {
             const size = gridSize + 1;
             const heights = physics.heights;
@@ -924,7 +998,7 @@
         }
 
         // Rebuild mesh + physics at new grid resolution while preserving actors
-        window.gridResolution = 100;
+        window.gridResolution = 150;
         let rebuildThrottle = null;
         function rebuildMesh(newSize) {
             newSize = Math.round(newSize);
@@ -972,12 +1046,13 @@
             actuators.push(actuator);
 
             const sphereMat = new THREE.MeshPhongMaterial({
-                color: actuator.baseColor,
-                emissive: actuator.baseColor,
+                color: actuator.baseColor.clone(),
+                emissive: actuator.baseColor.clone(),
                 emissiveIntensity: 0.35,
-                shininess: 60,
+                shininess: 65,
                 transparent: true,
-                opacity: 0.78
+                depthWrite: window.ballOpacity >= 0.99,
+                opacity: window.ballOpacity
             });
 
             const indicator = new THREE.Mesh(
@@ -1244,7 +1319,7 @@
                     currentLoopIndex = 0;
                     audioEnabled = false;
                     audioFileMode = false;
-                    setTileLabel('demo-loops', 'Demo Loop');
+                    setTileLabel('demo-loops', 'Demo: Kick');
                     return;
                 }
             }
@@ -1776,12 +1851,14 @@
                 'mini-membrane':    'Map',
                 'tab-capture':      'Tab Audio',
                 'mic-input':        'Mic',
-                'demo-loops':       'Demo Loop',
+                'demo-loops':       'Demo: Kick',
                 'demo-sine':        'Demo Sine',
                 'file-input':       'Audio File',
                 'palette':          `Color: ${PALETTES[paletteIndex].name}`,
                 'coupling':         `Actuator: ${COUPLING_MODES[couplingModeIndex].label}`,
                 'boundary':         BOUNDARY_MODES[boundaryModeIndex].label,
+                'ball-color':       `Ball: ${BALL_COLORS[ballColorIndex].name}`,
+                'ball-opacity':     'Ball Opacity',
                 'freeze':           'Freeze',
                 'export-heightmap': 'Save PNG',
                 'wave-speed':       'Tension / Speed',
@@ -1807,25 +1884,27 @@
             // Non-overlapping Yabai-friendly layout with vertical label clearance
             const defaultPositions = {
                 'mini-membrane':    { x: 12,   y: 10 },
-                'tab-capture':      { x: 146,  y: 10 },
-                'mic-input':        { x: 218,  y: 10 },
-                'demo-loops':       { x: 290,  y: 10 },
-                'demo-sine':        { x: 362,  y: 10 },
-                'file-input':       { x: 434,  y: 10 },
-                'palette':          { x: 146,  y: 98 },
-                'coupling':         { x: 218,  y: 98 },
-                'boundary':         { x: 290,  y: 98 },
-                'freeze':           { x: 362,  y: 98 },
-                'export-heightmap': { x: 434,  y: 98 },
-                'wave-speed':       { x: 512,  y: 10 },
-                'gain':             { x: 684,  y: 10 },
-                'damping':          { x: 512,  y: 128 },
-                'grid-size':        { x: 684,  y: 128 },
-                'calm':             { x: 860,  y: 10 },
-                'clear-all':        { x: 932,  y: 10 },
-                'wireframe':        { x: 1004, y: 10 },
-                'labels':           { x: 860,  y: 98 },
-                'fullscreen':       { x: 932,  y: 98 },
+                'tab-capture':      { x: 140,  y: 10 },
+                'mic-input':        { x: 216,  y: 10 },
+                'demo-loops':       { x: 292,  y: 10 },
+                'demo-sine':        { x: 368,  y: 10 },
+                'file-input':       { x: 444,  y: 10 },
+                'export-heightmap': { x: 520,  y: 10 },
+                'palette':          { x: 140,  y: 106 },
+                'coupling':         { x: 216,  y: 106 },
+                'boundary':         { x: 292,  y: 106 },
+                'ball-color':       { x: 368,  y: 106 },
+                'wireframe':        { x: 444,  y: 106 },
+                'freeze':           { x: 520,  y: 106 },
+                'wave-speed':       { x: 594,  y: 10 },
+                'gain':             { x: 746,  y: 10 },
+                'ball-opacity':     { x: 898,  y: 10 },
+                'damping':          { x: 594,  y: 122 },
+                'grid-size':        { x: 746,  y: 122 },
+                'calm':             { x: 898,  y: 122 },
+                'clear-all':        { x: 976,  y: 122 },
+                'labels':           { x: 1050, y: 10 },
+                'fullscreen':       { x: 1050, y: 122 },
                 'keyboard':         { x: Math.max(12, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
             };
             tilesConfig.tiles.forEach(tile => {
@@ -1843,7 +1922,7 @@
                 .join(
                     enter => {
                         const tile = enter.append('div')
-                            .attr('class', 'control-tile')
+                            .attr('class', d => (d.width || 60) > 100 ? 'control-tile wide-tile' : 'control-tile')
                             .attr('id', d => `tile-${d.id}`)
                             .style('width', d => `${d.width || 60}px`)
                             .style('height', d => `${d.height || 60}px`)
@@ -2063,6 +2142,16 @@
                 const mode = BOUNDARY_MODES[boundaryModeIndex];
                 button.textContent = mode.badge;
                 button.title = `${mode.label} — ${mode.desc} (click for next)`;
+            } else if (tileData.action === 'cycleBallColor') {
+                button.classList.add('ball-color-btn');
+                button.textContent = '';
+                const entry = BALL_COLORS[ballColorIndex];
+                const sw = document.createElement('div');
+                sw.style.cssText = 'width: 28px; height: 28px; border-radius: 50%; pointer-events: none; box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);';
+                sw.style.background = ballColorSwatchCss(entry);
+                button.appendChild(sw);
+                button.ballSwatch = sw;
+                button.title = `Ball color: ${entry.name} (click for next)`;
             } else if (tileData.action === 'calmMembrane') {
                 button.title = 'Calm waves (flatten membrane, keep actuators and audio)';
             } else if (tileData.action === 'clearAll') {
@@ -2086,6 +2175,8 @@
                     cycleCoupling();
                 } else if (tileData.action === 'cycleBoundary') {
                     cycleBoundary();
+                } else if (tileData.action === 'cycleBallColor') {
+                    cycleBallColor();
                 } else if (tileData.action === 'exportHeightmap') {
                     exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
@@ -2116,6 +2207,8 @@
             });
 
             visual.appendChild(button);
+            visual.button = button;
+            visual.tileData = tileData;
         }
 
         function valueToPct(value, tileData) {
@@ -2182,6 +2275,18 @@
                     const y = h / 2 + amp * Math.sin((x / w) * 3 * Math.PI * 2);
                     x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
                 }
+            } else if (tileData.variable === 'ballOpacity') {
+                // Concentric faded sphere preview showing current transparency
+                ctx.stroke();
+                const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.34;
+                const rgb = hexToRgb(tileData.color);
+                ctx.fillStyle = `rgba(${rgb}, ${(t * 0.72).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = `rgba(${rgb}, ${(0.25 + t * 0.75).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(cx, cy, r, 0, Math.PI * 2);
             } else if (tileData.variable === 'gridResolution') {
                 // Grid density — shows the mesh you're setting
                 ctx.stroke(); // close any open path
@@ -2207,13 +2312,15 @@
             ctx.textAlign = 'right';
             const label = tileData.variable === 'gridResolution'
                 ? `${Math.round(value)}×${Math.round(value)}`
-                : value.toPrecision(4);
+                : (tileData.variable === 'ballOpacity'
+                    ? `${Math.round(value * 100)}%`
+                    : value.toPrecision(4));
             ctx.fillText(label, w - 2, h - 2);
         }
 
         // Slider tile — waveform canvas + scrubber
         function createSliderTile(visual, tileData) {
-            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid' };
+            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid', ballOpacity: 'Ball Opacity' };
             const tileEl = visual.closest('.control-tile') || visual.parentElement;
             tileEl.title = `${names[tileData.variable] || tileData.variable} — right-click to inspect`;
 
@@ -2317,7 +2424,7 @@
             inspectorTarget = { tileData: Object.assign({}, tileData), thumb, track, canvas, origMin: tileData.min, origMax: tileData.max };
 
             const panel = document.getElementById('slider-inspector');
-            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid' };
+            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid', ballOpacity: 'Ball Opacity' };
             document.getElementById('inspector-title').textContent = names[tileData.variable] || tileData.variable;
 
             // Color the slider elements
@@ -2749,7 +2856,7 @@
             actuators.forEach(act => {
                 const cx = (act.x + membraneSize/2) * scale;
                 const cy = (act.y + membraneSize/2) * scale;
-                const color = act.channel === 'left' ? '#ff00ff' : (act.channel === 'right' ? '#00ffff' : '#ffff00');
+                const color = '#' + act.baseColor.getHexString();
 
                 const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
                 circle.setAttribute('cx', cx);
@@ -2791,6 +2898,7 @@
         window.cycleCoupling = cycleCoupling;
         window.cycleBoundary = cycleBoundary;
         window.cyclePalette = cyclePalette;
+        window.cycleBallColor = cycleBallColor;
         window.calmMembrane = calmMembrane;
         window.stopAndClearAll = stopAndClearAll;
         window.exportHeightmap = exportHeightmap;
@@ -2812,6 +2920,7 @@
             getCouplingMode: () => COUPLING_MODES[couplingModeIndex],
             getBoundaryMode: () => BOUNDARY_MODES[boundaryModeIndex],
             getPalette: () => PALETTES[paletteIndex],
+            getBallColor: () => BALL_COLORS[ballColorIndex],
             getLabelsVisible: () => labelsVisible,
             setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); }
         };

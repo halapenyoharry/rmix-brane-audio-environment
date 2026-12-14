@@ -48,11 +48,11 @@
     {
       "id": "wave-speed",
       "type": "slider",
-      "width": 160,
-      "height": 90,
+      "width": 142,
+      "height": 84,
       "min": 0.001,
       "max": 0.45,
-      "default": 0.1,
+      "default": 0.193,
       "curve": 3.0,
       "variable": "waveSpeed",
       "color": "#4444ff"
@@ -60,11 +60,11 @@
     {
       "id": "damping",
       "type": "slider",
-      "width": 160,
-      "height": 90,
+      "width": 142,
+      "height": 84,
       "min": 0,
       "max": 0.05,
-      "default": 0.003,
+      "default": 0.02217,
       "curve": 3.5,
       "variable": "damping",
       "color": "#ff4444"
@@ -72,24 +72,44 @@
     {
       "id": "gain",
       "type": "slider",
-      "width": 160,
-      "height": 90,
-      "min": 0.2,
-      "max": 15.0,
-      "default": 3.0,
+      "width": 142,
+      "height": 84,
+      "min": 0.0,
+      "max": 30.0,
+      "default": 15.0,
       "variable": "actuatorGain",
       "color": "#44ff44"
     },
     {
       "id": "grid-size",
       "type": "slider",
-      "width": 160,
-      "height": 90,
+      "width": 142,
+      "height": 84,
       "min": 20,
       "max": 150,
-      "default": 100,
+      "default": 150,
       "variable": "gridResolution",
       "color": "#aa44ff"
+    },
+    {
+      "id": "ball-color",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleBallColor",
+      "color": "#ff3b5c",
+      "icon": ""
+    },
+    {
+      "id": "ball-opacity",
+      "type": "slider",
+      "width": 142,
+      "height": 84,
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.68,
+      "variable": "ballOpacity",
+      "color": "#f472b6"
     },
     {
       "id": "palette",
@@ -184,8 +204,8 @@
     {
       "id": "mini-membrane",
       "type": "mini-membrane",
-      "width": 120,
-      "height": 120,
+      "width": 116,
+      "height": 116,
       "resizable": true
     },
     {

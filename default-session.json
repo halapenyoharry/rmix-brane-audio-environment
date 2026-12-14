@@ -55,10 +55,10 @@
       "config": {
         "folder": "./demo-loops/",
         "files": [
-          "bass.wav",
-          "drums.wav",
           "kick.wav",
-          "snare.wav"
+          "drums.wav",
+          "snare.wav",
+          "bass.wav"
         ],
         "currentIndex": 0,
         "autoAdvance": true
@@ -74,10 +74,10 @@
         "id": "membrane_wave_speed",
         "path": "/membrane/physics/wave_speed",
         "displayName": "Wave Speed",
-        "value": 0.15,
-        "min": 0.05,
-        "max": 0.3,
-        "default": 0.15,
+        "value": 0.193,
+        "min": 0.001,
+        "max": 0.45,
+        "default": 0.193,
         "unit": "c",
         "scaling": "linear",
         "updateRate": "frame",
@@ -98,10 +98,10 @@
         "id": "membrane_damping",
         "path": "/membrane/physics/damping",
         "displayName": "Damping",
-        "value": 0.01,
+        "value": 0.02217,
         "min": 0.001,
         "max": 0.05,
-        "default": 0.01,
+        "default": 0.02217,
         "unit": "γ",
         "scaling": "logarithmic",
         "updateRate": "frame",
@@ -121,10 +121,10 @@
         "id": "membrane_actuator_gain",
         "path": "/membrane/physics/actuator_gain",
         "displayName": "Actuator Gain",
-        "value": 3,
-        "min": 0.5,
-        "max": 5,
-        "default": 3,
+        "value": 15,
+        "min": 0,
+        "max": 30,
+        "default": 15,
         "unit": "",
         "scaling": "linear",
         "updateRate": "frame",
@@ -179,7 +179,7 @@
     }
   },
   "metadata": {
-    "masterOutput": {
+    "mainOutput": {
       "gain": 1,
       "limiter": {
         "enabled": true,

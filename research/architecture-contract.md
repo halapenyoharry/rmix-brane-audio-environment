@@ -42,7 +42,7 @@ they do not dictate physics progression.
 The `AudioContext` clock is the absolute temporal source of truth. All UI
 interactions, parameter changes, and external inputs are timestamped against
 the audio timeline. The physics simulation and rendering loops calculate their
-current state relative to this master clock to prevent asynchronous drift.
+current state relative to this reference clock to prevent asynchronous drift.
 
 ## 7. Thread Isolation by Responsibility
 

@@ -207,7 +207,7 @@ async function run() {
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas, all 21 tiles, and visible labels by default
+    // 1. Wait for WebGL canvas, all 23 tiles, and visible labels by default
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,36 +217,62 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
           const canvas = document.querySelector('#canvas-container canvas');
-          if (!dbg || !canvas || tiles.length < 21) return null;
+          if (!dbg || !canvas || tiles.length < 23) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
             const lbl = el.querySelector('.tile-label');
+            const lr = lbl ? lbl.getBoundingClientRect() : null;
             const opacity = lbl ? getComputedStyle(lbl).opacity : '0';
             const text = lbl ? lbl.textContent.trim() : '';
-            return { id: el.id, left: r.left, top: r.top, right: r.right, bottom: r.bottom, labelOpacity: opacity, labelText: text };
+            return {
+              id: el.id,
+              left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+              labelOpacity: opacity, labelText: text,
+              labelRect: lr ? { left: lr.left, top: lr.top, right: lr.right, bottom: lr.bottom } : null
+            };
           });
+          const gainThumb = document.querySelector('#tile-gain .param-visual div div');
           return {
             tileCount: tiles.length,
             canvasW: canvas.width,
             canvasH: canvas.height,
             labelsVisible: dbg.getLabelsVisible(),
+            defaults: {
+              gridSize: dbg.physics.gridSize,
+              wireframe: dbg.material.wireframe,
+              waveSpeed: window.waveSpeed,
+              damping: window.damping,
+              actuatorGain: window.actuatorGain,
+              ballOpacity: window.ballOpacity,
+              gainThumbLeft: gainThumb ? gainThumb.style.left : null
+            },
             rects
           };
         })()`,
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 21 tiles');
-    assert.equal(layout.tileCount, 21);
+    assert.ok(layout, 'Timed out waiting for brane app and 23 tiles');
+    assert.equal(layout.tileCount, 23);
     assert.equal(layout.labelsVisible, true);
     assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
+    assert.equal(layout.defaults.gridSize, 150);
+    assert.equal(layout.defaults.wireframe, true);
+    assert.ok(Math.abs(layout.defaults.waveSpeed - 0.193) < 1e-6);
+    assert.ok(Math.abs(layout.defaults.damping - 0.02217) < 1e-6);
+    assert.equal(layout.defaults.actuatorGain, 15);
+    assert.ok(Math.abs(layout.defaults.ballOpacity - 0.68) < 1e-6);
+    assert.equal(layout.defaults.gainThumbLeft, '50%');
+    const demoLoopTile = layout.rects.find(r => r.id === 'tile-demo-loops');
+    assert.equal(demoLoopTile?.labelText, 'Demo: Kick');
 
     for (const r of layout.rects) {
       assert.ok(r.labelText.length > 0 && r.labelOpacity === '1', `Expected visible label on ${r.id}, got text=${JSON.stringify(r.labelText)} opacity=${r.labelOpacity}`);
     }
 
-    // Check zero pairwise overlap among all 21 tiles at 1120x800
+    // Check zero pairwise overlap among all 23 tiles and all 23 labels at 1120x800
     const overlaps = [];
+    const labelOverlaps = [];
     for (let i = 0; i < layout.rects.length; i++) {
       for (let j = i + 1; j < layout.rects.length; j++) {
         const a = layout.rects[i];
@@ -256,22 +282,33 @@ async function run() {
         if (xOverlap > 0.5 && yOverlap > 0.5) {
           overlaps.push(`${a.id} vs ${b.id}`);
         }
+        if (a.labelRect && b.labelRect) {
+          const lx = Math.min(a.labelRect.right, b.labelRect.right) - Math.max(a.labelRect.left, b.labelRect.left);
+          const ly = Math.min(a.labelRect.bottom, b.labelRect.bottom) - Math.max(a.labelRect.top, b.labelRect.top);
+          if (lx > 0.5 && ly > 0.5) {
+            labelOverlaps.push(`${a.id} vs ${b.id}`);
+          }
+        }
       }
     }
     assert.deepEqual(overlaps, [], `Tiles overlap at 1120x800: ${overlaps.join(', ')}`);
+    assert.deepEqual(labelOverlaps, [], `Tile labels overlap at 1120x800: ${labelOverlaps.join(', ')}`);
 
     // Check Labels toggle hides and restores labels
     const labelToggleRes = await cdp.evalInPage(
       sessionId,
       `(async () => {
         const btn = document.querySelector('#tile-labels .param-visual > div');
+        const lbl = document.querySelector('#tile-wave-speed .tile-label');
         btn.click();
-        await new Promise(r => setTimeout(r, 450));
-        const hiddenOpacity = getComputedStyle(document.querySelector('#tile-wave-speed .tile-label')).opacity;
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 500)));
+        await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
+        const hiddenOpacity = getComputedStyle(lbl).opacity;
         const hiddenState = window._braneDebug.getLabelsVisible();
         btn.click();
-        await new Promise(r => setTimeout(r, 450));
-        const shownOpacity = getComputedStyle(document.querySelector('#tile-wave-speed .tile-label')).opacity;
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 500)));
+        await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
+        const shownOpacity = getComputedStyle(lbl).opacity;
         const shownState = window._braneDebug.getLabelsVisible();
         return { hiddenOpacity, shownOpacity, hiddenState, shownState };
       })()`,
@@ -365,6 +402,44 @@ async function run() {
     assert.equal(paletteSeq[6].name, 'Spectrum');
     assert.equal(paletteSeq[6].spec, 1);
 
+    // 3c. Ball color tile cycles all 8 presets and updates live sphere material; ballOpacity hides at 0 and scales cleanly
+    const ballColorSeq = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const btn = document.querySelector('#tile-ball-color .ball-color-btn');
+        const seq = [window._braneDebug.getBallColor().id];
+        for (let i = 0; i < 8; i++) {
+          btn.click();
+          seq.push(window._braneDebug.getBallColor().id);
+        }
+        return seq;
+      })()`,
+    );
+    assert.deepEqual(ballColorSeq, ['ruby', 'amber', 'cyan', 'violet', 'emerald', 'pearl', 'obsidian', 'auto', 'ruby']);
+
+    const ballOpacityRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        const act = dbg.getActuators()[0];
+        const mat = act.visual.material;
+        const hexBefore = mat.color.getHexString();
+        document.querySelector('#tile-ball-color .ball-color-btn').click();
+        const hexAfter = mat.color.getHexString();
+        window.ballOpacity = 0;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const hiddenAtZero = mat.visible === false && mat.opacity === 0;
+        window.ballOpacity = 0.5;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const halfOk = mat.visible === true && mat.opacity > 0.35 && mat.opacity <= 0.51;
+        window.ballOpacity = 0.68;
+        return { hexBefore, hexAfter, hiddenAtZero, halfOk };
+      })()`,
+    );
+    assert.notEqual(ballOpacityRes.hexBefore, ballOpacityRes.hexAfter, 'Ball color click must update actuator sphere color');
+    assert.equal(ballOpacityRes.hiddenAtZero, true, 'ballOpacity=0 must hide sphere rendering');
+    assert.equal(ballOpacityRes.halfOk, true, 'ballOpacity=0.5 must render translucent sphere');
+
     // 4. Piano key click initializes AudioContext and plays note without error
     const kbState = await cdp.evalInPage(
       sessionId,
@@ -444,8 +519,8 @@ async function run() {
     assert.equal(freezeCheck.unfrozen, true);
     assert.equal(freezeCheck.maxFreezeDiff, 0, 'Frozen membrane must not change across frames');
     assert.ok(freezeCheck.maxResumeDiff > 1e-4, 'Unfreezing must resume propagation');
-    assert.equal(freezeCheck.hmWidth, 101);
-    assert.equal(freezeCheck.hmHeight, 101);
+    assert.equal(freezeCheck.hmWidth, 151);
+    assert.equal(freezeCheck.hmHeight, 151);
     assert.ok(freezeCheck.maxByte > freezeCheck.minByte, 'Exported heightmap must have non-uniform pixels');
 
     // 5b. With damping=0, pressing X (#tile-clear-all) must stop demoMode, clear actuators, and flatten physics + mesh Z to 0
@@ -505,8 +580,10 @@ async function run() {
           ok: true,
           tileCount: layout.tileCount,
           overlaps: overlaps.length,
+          labelOverlaps: labelOverlaps.length,
           signedWaveVerified: sawPositive && sawNegative,
           couplingCycle: couplingSeq,
+          ballColorCycle: ballColorSeq,
           freezeDiff: freezeCheck.maxFreezeDiff,
           resumeDiff: Number(freezeCheck.maxResumeDiff.toFixed(5)),
           heightmapSize: `${freezeCheck.hmWidth}x${freezeCheck.hmHeight}`,
