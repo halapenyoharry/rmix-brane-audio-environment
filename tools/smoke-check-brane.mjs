@@ -200,14 +200,14 @@ async function run() {
     await cdp.send('Page.enable', {}, sessionId);
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
-      { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+      { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false },
       sessionId,
     );
 
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas and all 17 tiles
+    // 1. Wait for WebGL canvas, all 21 tiles, and visible labels by default
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,21 +217,35 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
           const canvas = document.querySelector('#canvas-container canvas');
-          if (!dbg || !canvas || tiles.length < 17) return null;
+          if (!dbg || !canvas || tiles.length < 21) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
-            return { id: el.id, left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+            const lbl = el.querySelector('.tile-label');
+            const opacity = lbl ? getComputedStyle(lbl).opacity : '0';
+            const text = lbl ? lbl.textContent.trim() : '';
+            return { id: el.id, left: r.left, top: r.top, right: r.right, bottom: r.bottom, labelOpacity: opacity, labelText: text };
           });
-          return { tileCount: tiles.length, canvasW: canvas.width, canvasH: canvas.height, rects };
+          return {
+            tileCount: tiles.length,
+            canvasW: canvas.width,
+            canvasH: canvas.height,
+            labelsVisible: dbg.getLabelsVisible(),
+            rects
+          };
         })()`,
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 17 tiles');
-    assert.equal(layout.tileCount, 17);
-    assert.ok(layout.canvasW >= 1280 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
+    assert.ok(layout, 'Timed out waiting for brane app and 21 tiles');
+    assert.equal(layout.tileCount, 21);
+    assert.equal(layout.labelsVisible, true);
+    assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
 
-    // Check zero pairwise overlap among all 17 tiles
+    for (const r of layout.rects) {
+      assert.ok(r.labelText.length > 0 && r.labelOpacity === '1', `Expected visible label on ${r.id}, got text=${JSON.stringify(r.labelText)} opacity=${r.labelOpacity}`);
+    }
+
+    // Check zero pairwise overlap among all 21 tiles at 1120x800
     const overlaps = [];
     for (let i = 0; i < layout.rects.length; i++) {
       for (let j = i + 1; j < layout.rects.length; j++) {
@@ -244,7 +258,28 @@ async function run() {
         }
       }
     }
-    assert.deepEqual(overlaps, [], `Tiles overlap at 1280x800: ${overlaps.join(', ')}`);
+    assert.deepEqual(overlaps, [], `Tiles overlap at 1120x800: ${overlaps.join(', ')}`);
+
+    // Check Labels toggle hides and restores labels
+    const labelToggleRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const btn = document.querySelector('#tile-labels .param-visual > div');
+        btn.click();
+        await new Promise(r => setTimeout(r, 450));
+        const hiddenOpacity = getComputedStyle(document.querySelector('#tile-wave-speed .tile-label')).opacity;
+        const hiddenState = window._braneDebug.getLabelsVisible();
+        btn.click();
+        await new Promise(r => setTimeout(r, 450));
+        const shownOpacity = getComputedStyle(document.querySelector('#tile-wave-speed .tile-label')).opacity;
+        const shownState = window._braneDebug.getLabelsVisible();
+        return { hiddenOpacity, shownOpacity, hiddenState, shownState };
+      })()`,
+    );
+    assert.equal(labelToggleRes.hiddenState, false);
+    assert.equal(labelToggleRes.shownState, true);
+    assert.equal(labelToggleRes.hiddenOpacity, '0');
+    assert.equal(labelToggleRes.shownOpacity, '1');
 
     // 2. Centered actuator + demo mode: signed positive/negative wave heights + exact sphere tracking
     await cdp.evalInPage(
@@ -297,6 +332,21 @@ async function run() {
       })()`,
     );
     assert.deepEqual(couplingSeq, ['bonded', 'glue', 'mallet', 'force', 'bonded']);
+
+    // 3b. Boundary / Edges tile cycles fixed -> free -> infinite -> fixed
+    const boundarySeq = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const btn = document.querySelector('#tile-boundary .boundary-btn');
+        const seq = [window._braneDebug.getBoundaryMode().id];
+        for (let i = 0; i < 3; i++) {
+          btn.click();
+          seq.push(window._braneDebug.getBoundaryMode().id);
+        }
+        return seq;
+      })()`,
+    );
+    assert.deepEqual(boundarySeq, ['fixed', 'free', 'infinite', 'fixed']);
 
     const paletteSeq = await cdp.evalInPage(
       sessionId,
@@ -397,6 +447,38 @@ async function run() {
     assert.equal(freezeCheck.hmWidth, 101);
     assert.equal(freezeCheck.hmHeight, 101);
     assert.ok(freezeCheck.maxByte > freezeCheck.minByte, 'Exported heightmap must have non-uniform pixels');
+
+    // 5b. With damping=0, pressing X (#tile-clear-all) must stop demoMode, clear actuators, and flatten physics + mesh Z to 0
+    const stopCheck = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        window.damping = 0;
+        dbg.setDemoMode(true);
+        await new Promise(r => setTimeout(r, 150));
+
+        const clearBtn = document.querySelector('#tile-clear-all .param-visual > div');
+        clearBtn.click();
+        await new Promise(r => requestAnimationFrame(r));
+
+        const h = dbg.physics.getHeightMap();
+        let maxPhys = 0;
+        for (let k = 0; k < h.length; k++) maxPhys = Math.max(maxPhys, Math.abs(h[k]));
+
+        let maxMeshZ = 0;
+        const pos = dbg.scene.children.find(c => c.isMesh && c.geometry && c.geometry.type === 'PlaneGeometry').geometry.attributes.position.array;
+        for (let k = 2; k < pos.length; k += 3) maxMeshZ = Math.max(maxMeshZ, Math.abs(pos[k]));
+
+        return {
+          actuatorsLeft: dbg.getActuators().length,
+          maxPhys,
+          maxMeshZ
+        };
+      })()`,
+    );
+    assert.equal(stopCheck.actuatorsLeft, 0);
+    assert.equal(stopCheck.maxPhys, 0, 'X (Stop & Clear) must flatten physics heights to 0 even with damping=0');
+    assert.equal(stopCheck.maxMeshZ, 0, 'X (Stop & Clear) must flatten Three.js mesh Z to 0');
 
     // 6. Visit oneDdemo/index.html and membrane-modes/demo.html with zero errors
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/oneDdemo/index.html` }, sessionId);

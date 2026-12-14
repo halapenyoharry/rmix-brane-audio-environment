@@ -91,21 +91,30 @@
 
         .tile-label {
             position: absolute;
-            bottom: -18px;
-            left: 0;
-            right: 0;
+            bottom: -20px;
+            left: 50%;
+            transform: translateX(-50%);
             text-align: center;
-            font-size: 9px;
-            color: #00e5ff;
+            font-family: 'Atkinson Hyperlegible', 'Lexend', -apple-system, BlinkMacSystemFont, sans-serif;
+            font-size: 10px;
+            font-weight: 500;
+            line-height: 1.15;
+            color: #e2e8f0;
+            background: rgba(8, 12, 30, 0.85);
+            border: 1px solid rgba(0, 229, 255, 0.22);
+            border-radius: 4px;
+            padding: 2px 5px;
+            white-space: nowrap;
             opacity: 0;
             transition: opacity 0.2s;
             pointer-events: none;
-            text-transform: uppercase;
-            letter-spacing: 1px;
+            letter-spacing: 0.3px;
         }
 
+        #controls-container.labels-visible .tile-label,
+        .control-tile:hover .tile-label,
         .tile-label.visible {
-            opacity: 0.8;
+            opacity: 1;
         }
 
         #loading {
@@ -269,7 +278,7 @@
     </div>
 
     <!-- Tile-based control panel -->
-    <div id="controls-container">
+    <div id="controls-container" class="labels-visible">
         <!-- Tiles will be created dynamically by JavaScript -->
     </div>
 
@@ -526,7 +535,7 @@
         let loopAudioElement = null;
         let loopAudioSource = null; // Track if we've created source
         let currentLoopIndex = 0;
-        const demoLoops = ['bass.wav', 'drums.wav', 'kick.wav'];
+        const demoLoops = ['bass.wav', 'drums.wav', 'kick.wav', 'snare.wav'];
 
         // Audio output for collectors
         let outputContext = null;
@@ -539,12 +548,21 @@
 
         // Coupling modes for 2D curved sphere-surface interaction
         const COUPLING_MODES = [
-            { id: 'bonded', label: 'Bonded', badge: 'BND', desc: 'Bonded driver (membrane wraps sphere surface)' },
+            { id: 'bonded', label: 'Bonded', badge: 'BND', desc: 'Bonded driver (contact pad bonded + rigid 3D sphere)' },
             { id: 'glue',   label: 'Glue',   badge: 'GLU', desc: 'Viscoelastic glue layer (compliant, tearable matter)' },
             { id: 'mallet', label: 'Mallet', badge: 'MLT', desc: 'One-way mallet (strikes down, lifts free into air)' },
             { id: 'force',  label: 'Force',  badge: 'FRC', desc: 'Soft Gaussian force field (contactless)' }
         ];
         let couplingModeIndex = 0;
+
+        // Boundary / edge modes
+        const BOUNDARY_MODES = [
+            { id: 'fixed',    label: 'Edges: Fixed', badge: 'FIX', desc: 'Clamped edges (waves reflect off rigid frame)' },
+            { id: 'free',     label: 'Edges: Free',  badge: 'FRE', desc: 'Unclamped free edges (zero frame tension)' },
+            { id: 'infinite', label: 'Edges: Open',  badge: 'OPN', desc: 'Open absorbing edges (waves leave sheet)' }
+        ];
+        let boundaryModeIndex = 0;
+        let labelsVisible = true;
 
         // 64-tap normalized Hann window for zero-DC sub-frame audio signal extraction
         const HANN64 = new Float64Array(64);
@@ -631,15 +649,7 @@
                     targetDisp = sum * 0.35 * window.actuatorGain;
                 }
 
-                if (isDemo) {
-                    this.smoothedDisp = targetDisp;
-                } else if (Math.abs(targetDisp) < 1e-6 && Math.abs(this.smoothedDisp) < 1e-5) {
-                    this.smoothedDisp = 0;
-                } else {
-                    this.smoothedDisp = this.smoothedDisp * 0.28 + targetDisp * 0.72;
-                }
-
-                const disp = this.smoothedDisp;
+                const disp = Math.abs(targetDisp) < 1e-7 ? 0 : targetDisp;
                 const dispVel = disp - this.prevDisp;
                 this.prevDisp = disp;
                 this.lastDisplacement = disp;
@@ -736,9 +746,88 @@
             }
         }
 
+        function setTileLabel(id, text) {
+            const el = document.querySelector(`#tile-${id} .tile-label`);
+            if (el) el.textContent = text;
+        }
+
+        function updateMeshFromPhysics() {
+            const heights = physics.heights;
+            const positions = membrane.geometry.attributes.position.array;
+            const waveH = material.uniforms.waveHeight.value;
+            for (let i = 0; i <= gridSize; i++) {
+                for (let j = 0; j <= gridSize; j++) {
+                    const index = (i * (gridSize + 1) + j) * 3 + 2;
+                    positions[index] = heights[i][j] * waveH;
+                }
+            }
+            membrane.geometry.attributes.position.needsUpdate = true;
+            membrane.geometry.computeVertexNormals();
+        }
+
         // Helper functions for membrane operations
-        function resetMembrane() {
+        function calmMembrane() {
             physics.reset();
+            updateMeshFromPhysics();
+        }
+
+        function resetMembrane() {
+            calmMembrane();
+        }
+
+        function stopAndClearAll() {
+            demoMode = false;
+            if (loopAudioElement) {
+                loopAudioElement.pause();
+                loopAudioElement.currentTime = 0;
+            }
+            currentLoopIndex = 0;
+            if (audioElement) {
+                audioElement.pause();
+                audioElement.currentTime = 0;
+            }
+            audioFileMode = false;
+            if (tabAudioActive) {
+                stopTabAudio();
+            }
+            if (micActive && micInput) {
+                micInput.stop();
+                micActive = false;
+            }
+            Object.keys(activeNotes).forEach(p => keyboardNoteOff(Number(p)));
+            audioEnabled = false;
+            if (leftAudioData) leftAudioData.fill(0);
+            if (rightAudioData) rightAudioData.fill(0);
+            physics.setFrozen(false);
+            clearActuators();
+            clearCollectors();
+            physics.reset();
+            updateMeshFromPhysics();
+            setTileLabel('demo-loops', 'Demo Loop');
+            updateToggleStates();
+        }
+
+        function toggleDemo() {
+            demoMode = !demoMode;
+            if (demoMode) {
+                audioEnabled = false;
+                audioFileMode = false;
+                if (audioElement) audioElement.pause();
+                if (loopAudioElement && !loopAudioElement.paused) {
+                    loopAudioElement.pause();
+                    loopAudioElement.currentTime = 0;
+                    currentLoopIndex = 0;
+                    setTileLabel('demo-loops', 'Demo Loop');
+                }
+            }
+            updateToggleStates();
+        }
+
+        function toggleLabels() {
+            labelsVisible = !labelsVisible;
+            const container = document.getElementById('controls-container');
+            if (container) container.classList.toggle('labels-visible', labelsVisible);
+            updateToggleStates();
         }
 
         function toggleFreeze() {
@@ -753,8 +842,22 @@
             const btn = document.querySelector('#tile-coupling .coupling-btn');
             if (btn) {
                 btn.textContent = mode.badge;
-                btn.title = `Coupling: ${mode.desc} (click or press B for next)`;
+                btn.title = `Actuator: ${mode.desc} (click or press B for next)`;
             }
+            setTileLabel('coupling', `Actuator: ${mode.label}`);
+            return mode;
+        }
+
+        function cycleBoundary() {
+            boundaryModeIndex = (boundaryModeIndex + 1) % BOUNDARY_MODES.length;
+            const mode = BOUNDARY_MODES[boundaryModeIndex];
+            physics.setBoundaryType(mode.id);
+            const btn = document.querySelector('#tile-boundary .boundary-btn');
+            if (btn) {
+                btn.textContent = mode.badge;
+                btn.title = `${mode.label} — ${mode.desc} (click for next)`;
+            }
+            setTileLabel('boundary', mode.label);
             return mode;
         }
 
@@ -766,8 +869,9 @@
             const btn = document.querySelector('#tile-palette .palette-btn');
             if (btn && btn.paletteSwatch) {
                 btn.paletteSwatch.style.background = paletteCss(pal);
-                btn.title = `Colours: ${pal.name} (click for next)`;
+                btn.title = `Color: ${pal.name} (click for next)`;
             }
+            setTileLabel('palette', `Color: ${pal.name}`);
             return pal;
         }
 
@@ -1126,45 +1230,40 @@
             console.log('Tab audio stopped');
         }
 
-        // Play demo loops - toggle behavior
+        // Play demo loops — cycles bass -> drums -> kick -> snare -> off
         function playLoop() {
-            // If already playing, stop
+            const loopLabel = (file) => {
+                const stem = file.replace(/\.wav$/i, '');
+                return 'Loop: ' + stem.charAt(0).toUpperCase() + stem.slice(1);
+            };
+
             if (loopAudioElement && !loopAudioElement.paused) {
-                loopAudioElement.pause();
-                loopAudioElement.currentTime = 0;
-                audioEnabled = false;
-                audioFileMode = false;
-                console.log('Loop stopped');
-                return;
+                if (currentLoopIndex >= demoLoops.length) {
+                    loopAudioElement.pause();
+                    loopAudioElement.currentTime = 0;
+                    currentLoopIndex = 0;
+                    audioEnabled = false;
+                    audioFileMode = false;
+                    setTileLabel('demo-loops', 'Demo Loop');
+                    return;
+                }
             }
 
-            // If paused, resume
-            if (loopAudioElement && loopAudioElement.paused) {
-                loopAudioElement.play();
-                audioEnabled = true;
-                audioFileMode = true;
-                console.log('Loop resumed');
-                return;
-            }
-
-            // Start new loop
             const loopFile = demoLoops[currentLoopIndex];
-            currentLoopIndex = (currentLoopIndex + 1) % demoLoops.length;
+            currentLoopIndex += 1;
 
-            console.log('Loading demo loop:', loopFile);
-
-            // Create audio element if needed
             if (!loopAudioElement) {
                 loopAudioElement = new Audio();
                 loopAudioElement.loop = true;
             }
 
-            // Create audio context if needed
             if (!audioContext) {
                 audioContext = new AudioContext();
             }
+            if (audioContext.state === 'suspended') {
+                audioContext.resume();
+            }
 
-            // Only create analysers once
             if (!leftAnalyser) {
                 leftAnalyser = audioContext.createAnalyser();
                 leftAnalyser.fftSize = 256;
@@ -1178,11 +1277,8 @@
                 rightAudioData = new Float32Array(rightAnalyser.fftSize);
             }
 
-            // Only create source once per loop element
             if (!loopAudioSource) {
                 loopAudioSource = audioContext.createMediaElementSource(loopAudioElement);
-
-                // Create channel splitter for stereo
                 const splitter = audioContext.createChannelSplitter(2);
                 loopAudioSource.connect(splitter);
                 loopAudioSource.connect(audioContext.destination);
@@ -1191,15 +1287,14 @@
                 splitter.connect(rightAnalyser, 1);
             }
 
-            // Load new loop file
             loopAudioElement.src = 'demo-loops/' + loopFile;
             loopAudioElement.play();
 
             audioEnabled = true;
             demoMode = false;
             audioFileMode = true;
-
-            console.log('Playing loop:', loopFile);
+            setTileLabel('demo-loops', loopLabel(loopFile));
+            updateToggleStates();
         }
 
         // ─── Keyboard Instrument (Raw Oscillators) ──────────────────────
@@ -1486,28 +1581,12 @@
 
         // Physics update
         function updatePhysics() {
-            // Update physics parameters from UI globals
             physics.waveSpeed = Number(window.waveSpeed);
             physics.damping = Number(window.damping);
             window.actuatorGain = Number(window.actuatorGain);
-            
-            // Step physics simulation
+
             physics.updatePhysics();
-
-            // Setup for visualization
-            const heights = physics.heights;
-            const positions = membrane.geometry.attributes.position.array;
-
-            // Update geometry from physics simulation
-            for (let i = 0; i <= gridSize; i++) {
-                for (let j = 0; j <= gridSize; j++) {
-                    const index = (i * (gridSize + 1) + j) * 3 + 2;
-                    positions[index] = heights[i][j] * material.uniforms.waveHeight.value;
-                }
-            }
-
-            membrane.geometry.attributes.position.needsUpdate = true;
-            membrane.geometry.computeVertexNormals();
+            updateMeshFromPhysics();
         }
 
         // Mouse interaction
@@ -1598,21 +1677,13 @@
                 // Load audio file
                 initAudioFile();
             } else if (e.key === 'd' || e.key === 'D') {
-                // Toggle demo mode
-                demoMode = !demoMode;
-
-                if (demoMode) {
-                    audioEnabled = false;
-                    audioFileMode = false;
-                    if (audioElement) {
-                        audioElement.pause();
-                    }
-                }
-                updateAudioToggles();
+                toggleDemo();
             } else if (e.key === 'b' || e.key === 'B') {
                 cycleCoupling();
+            } else if (e.key === '?') {
+                toggleLabels();
             } else if (e.key === 'r' || e.key === 'R') {
-                resetMembrane();
+                calmMembrane();
             } else if (e.key === 'c' || e.key === 'C') {
                 clearActuators();
             } else if (e.key === 'm' || e.key === 'M') {
@@ -1700,33 +1771,62 @@
         let tilesConfig = null;
         let tilePositions = {}; // Track tile positions for drag
 
+        function getDefaultTileLabel(tileData) {
+            const labels = {
+                'mini-membrane':    'Map',
+                'tab-capture':      'Tab Audio',
+                'mic-input':        'Mic',
+                'demo-loops':       'Demo Loop',
+                'demo-sine':        'Demo Sine',
+                'file-input':       'Audio File',
+                'palette':          `Color: ${PALETTES[paletteIndex].name}`,
+                'coupling':         `Actuator: ${COUPLING_MODES[couplingModeIndex].label}`,
+                'boundary':         BOUNDARY_MODES[boundaryModeIndex].label,
+                'freeze':           'Freeze',
+                'export-heightmap': 'Save PNG',
+                'wave-speed':       'Tension / Speed',
+                'gain':             'Actuator Gain',
+                'damping':          'Damping',
+                'grid-size':        'Mesh Grid',
+                'calm':             'Calm Waves',
+                'clear-all':        'Stop & Clear',
+                'wireframe':        'Wireframe',
+                'labels':           'Labels',
+                'fullscreen':       'Fullscreen',
+                'keyboard':         'Synth Keys'
+            };
+            return labels[tileData.id] || tileData.id;
+        }
+
         // Load config and create tiles
         async function createTiles() {
             // Load JSON config
             const response = await fetch('tiles-config.json');
             tilesConfig = await response.json();
 
-            // Default layout: two rows along the top, grouped by function
-            // Row 1 (y=10): mini-membrane | input toggles | physics sliders
-            // Row 2 (y=80): utilities
+            // Non-overlapping Yabai-friendly layout with vertical label clearance
             const defaultPositions = {
-                'mini-membrane':    { x: 10,   y: 10 },
-                'tab-capture':      { x: 140,  y: 10 },
-                'mic-input':        { x: 205,  y: 10 },
-                'demo-loops':       { x: 270,  y: 10 },
-                'file-input':       { x: 335,  y: 10 },
-                'wave-speed':       { x: 410,  y: 10 },
-                'gain':             { x: 580,  y: 10 },
-                'damping':          { x: 750,  y: 10 },
-                'grid-size':        { x: 920,  y: 10 },
-                'wireframe':        { x: 1090, y: 10 },
-                'fullscreen':       { x: 1155, y: 10 },
-                'palette':          { x: 140,  y: 80 },
-                'coupling':         { x: 205,  y: 80 },
-                'freeze':           { x: 270,  y: 80 },
-                'export-heightmap': { x: 335,  y: 80 },
-                'clear-all':        { x: 1090, y: 80 },
-                'keyboard':         { x: Math.max(10, Math.round((window.innerWidth - 320) / 2)), y: Math.max(160, window.innerHeight - 115) }
+                'mini-membrane':    { x: 12,   y: 10 },
+                'tab-capture':      { x: 146,  y: 10 },
+                'mic-input':        { x: 218,  y: 10 },
+                'demo-loops':       { x: 290,  y: 10 },
+                'demo-sine':        { x: 362,  y: 10 },
+                'file-input':       { x: 434,  y: 10 },
+                'palette':          { x: 146,  y: 98 },
+                'coupling':         { x: 218,  y: 98 },
+                'boundary':         { x: 290,  y: 98 },
+                'freeze':           { x: 362,  y: 98 },
+                'export-heightmap': { x: 434,  y: 98 },
+                'wave-speed':       { x: 512,  y: 10 },
+                'gain':             { x: 684,  y: 10 },
+                'damping':          { x: 512,  y: 128 },
+                'grid-size':        { x: 684,  y: 128 },
+                'calm':             { x: 860,  y: 10 },
+                'clear-all':        { x: 932,  y: 10 },
+                'wireframe':        { x: 1004, y: 10 },
+                'labels':           { x: 860,  y: 98 },
+                'fullscreen':       { x: 932,  y: 98 },
+                'keyboard':         { x: Math.max(12, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
             };
             tilesConfig.tiles.forEach(tile => {
                 tilePositions[tile.id] = defaultPositions[tile.id] || { x: 10, y: 10 };
@@ -1734,6 +1834,7 @@
 
             // D3 tile creation
             const container = d3.select('#controls-container');
+            container.classed('labels-visible', labelsVisible);
 
             // D3 data binding for tiles
             const tileDivs = container
@@ -1758,6 +1859,7 @@
                                 const label = d3.select(visual.parentNode)
                                     .append('div')
                                     .attr('class', 'tile-label')
+                                    .text(getDefaultTileLabel(d))
                                     .node();
 
                                 // Create tile content based on type
@@ -1769,6 +1871,8 @@
                     update => update,
                     exit => exit.remove()
                 );
+
+            updateToggleStates();
         }
 
         // D3 Drag handler with hard boundaries
@@ -1856,21 +1960,22 @@
             button.appendChild(canvas);
             button.waveformCanvas = canvas;
 
+            if (tileData.action === 'toggleLabels') {
+                button.style.fontSize = '13px';
+                button.style.letterSpacing = '1px';
+            }
+
             button.addEventListener('click', () => {
-                // Dynamic dispatch if function exists on window
                 if (typeof window[tileData.action] === 'function') {
                     window[tileData.action]();
-                }
-                // Legacy fallback (can probably be removed found if everything is on window)
-                else if (tileData.action === 'captureTab') {
+                } else if (tileData.action === 'captureTab') {
                     if (!tabAudioActive) {
                         captureTabAudio();
                     } else {
                         stopTabAudio();
                     }
                 } else if (tileData.action === 'toggleDemo') {
-                    demoMode = !demoMode;
-                    if (demoMode) audioEnabled = false;
+                    toggleDemo();
                 } else if (tileData.action === 'toggleWireframe') {
                     toggleWireframe();
                 }
@@ -1949,7 +2054,19 @@
                 button.style.letterSpacing = '1px';
                 const mode = COUPLING_MODES[couplingModeIndex];
                 button.textContent = mode.badge;
-                button.title = `Coupling: ${mode.desc} (click or press B for next)`;
+                button.title = `Actuator: ${mode.desc} (click or press B for next)`;
+            } else if (tileData.action === 'cycleBoundary') {
+                button.classList.add('boundary-btn');
+                button.style.fontSize = '13px';
+                button.style.fontWeight = '700';
+                button.style.letterSpacing = '1px';
+                const mode = BOUNDARY_MODES[boundaryModeIndex];
+                button.textContent = mode.badge;
+                button.title = `${mode.label} — ${mode.desc} (click for next)`;
+            } else if (tileData.action === 'calmMembrane') {
+                button.title = 'Calm waves (flatten membrane, keep actuators and audio)';
+            } else if (tileData.action === 'clearAll') {
+                button.title = 'Stop audio/demo, remove actuators and collectors, flatten membrane';
             } else if (tileData.action === 'exportHeightmap') {
                 button.title = 'Export heightmap PNG';
             }
@@ -1959,13 +2076,16 @@
                     loadAudioFile();
                 } else if (tileData.action === 'playLoop') {
                     playLoop();
+                } else if (tileData.action === 'calmMembrane') {
+                    calmMembrane();
                 } else if (tileData.action === 'clearAll') {
-                    clearActuators();
-                    clearCollectors();
+                    stopAndClearAll();
                 } else if (tileData.action === 'cyclePalette') {
                     cyclePalette();
                 } else if (tileData.action === 'cycleCoupling') {
                     cycleCoupling();
+                } else if (tileData.action === 'cycleBoundary') {
+                    cycleBoundary();
                 } else if (tileData.action === 'exportHeightmap') {
                     exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
@@ -1998,6 +2118,21 @@
             visual.appendChild(button);
         }
 
+        function valueToPct(value, tileData) {
+            const span = tileData.max - tileData.min;
+            if (span <= 0) return 0;
+            const norm = Math.max(0, Math.min(1, (value - tileData.min) / span));
+            const curve = tileData.curve || 1;
+            return curve !== 1 ? Math.pow(norm, 1 / curve) : norm;
+        }
+
+        function pctToValue(pct, tileData) {
+            const p = Math.max(0, Math.min(1, pct));
+            const curve = tileData.curve || 1;
+            const shaped = curve !== 1 ? Math.pow(p, curve) : p;
+            return tileData.min + shaped * (tileData.max - tileData.min);
+        }
+
         // Draw parameter-specific waveform into canvas
         function drawParamWaveform(canvas, tileData, value) {
             const ctx = canvas.getContext('2d');
@@ -2005,7 +2140,7 @@
             const h = canvas.height;
             ctx.clearRect(0, 0, w, h);
 
-            const t = (value - tileData.min) / (tileData.max - tileData.min); // 0–1
+            const t = valueToPct(value, tileData); // 0–1 slider position
 
             // Baseline
             ctx.strokeStyle = `rgba(${hexToRgb(tileData.color)}, 0.12)`;
@@ -2078,7 +2213,7 @@
 
         // Slider tile — waveform canvas + scrubber
         function createSliderTile(visual, tileData) {
-            const names = { waveSpeed: 'Wave Speed', damping: 'Damping', actuatorGain: 'Input Gain' };
+            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid' };
             const tileEl = visual.closest('.control-tile') || visual.parentElement;
             tileEl.title = `${names[tileData.variable] || tileData.variable} — right-click to inspect`;
 
@@ -2099,7 +2234,7 @@
                 border-radius: 2px; position: relative; cursor: pointer; flex-shrink: 0;
             `;
 
-            const initialPercent = (tileData.default - tileData.min) / (tileData.max - tileData.min);
+            const initialPercent = valueToPct(tileData.default, tileData);
             const thumb = document.createElement('div');
             thumb.style.cssText = `
                 position: absolute;
@@ -2122,7 +2257,7 @@
             function updateSlider(value) {
                 value = Math.max(tileData.min, Math.min(tileData.max, value));
                 window[tileData.variable] = value;
-                const pct = (value - tileData.min) / (tileData.max - tileData.min);
+                const pct = valueToPct(value, tileData);
                 thumb.style.left = `${pct * 100}%`;
                 drawParamWaveform(canvas, tileData, value);
                 if (tileData.variable === 'gridResolution') {
@@ -2141,7 +2276,7 @@
                 function onMove(e) {
                     if (!isDragging) return;
                     const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                    updateSlider(tileData.min + pct * (tileData.max - tileData.min));
+                    updateSlider(pctToValue(pct, tileData));
                 }
                 function onUp() {
                     isDragging = false;
@@ -2157,8 +2292,8 @@
             track.addEventListener('wheel', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const step = (tileData.max - tileData.min) * 0.02;
-                updateSlider(window[tileData.variable] + (e.deltaY < 0 ? step : -step));
+                const curPct = valueToPct(window[tileData.variable], tileData);
+                updateSlider(pctToValue(curPct + (e.deltaY < 0 ? 0.02 : -0.02), tileData));
             }, { passive: false });
 
             track.addEventListener('contextmenu', (e) => {
@@ -2182,7 +2317,7 @@
             inspectorTarget = { tileData: Object.assign({}, tileData), thumb, track, canvas, origMin: tileData.min, origMax: tileData.max };
 
             const panel = document.getElementById('slider-inspector');
-            const names = { waveSpeed: 'Wave Speed', damping: 'Damping', actuatorGain: 'Input Gain' };
+            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid' };
             document.getElementById('inspector-title').textContent = names[tileData.variable] || tileData.variable;
 
             // Color the slider elements
@@ -2218,7 +2353,7 @@
             if (!inspectorTarget) return;
             const { tileData } = inspectorTarget;
             const val = window[tileData.variable];
-            const pct = Math.max(0, Math.min(1, (val - tileData.min) / (tileData.max - tileData.min)));
+            const pct = valueToPct(val, tileData);
 
             document.getElementById('inspector-big-slider-thumb').style.left = (pct * 100) + '%';
             document.getElementById('inspector-big-slider-fill').style.width = (pct * 100) + '%';
@@ -2234,7 +2369,7 @@
             const { tileData, thumb, canvas } = inspectorTarget;
             val = Math.max(tileData.min, Math.min(tileData.max, val));
             window[tileData.variable] = val;
-            const pct = (val - tileData.min) / (tileData.max - tileData.min);
+            const pct = valueToPct(val, tileData);
             thumb.style.left = (pct * 100) + '%';
             if (canvas) drawParamWaveform(canvas, tileData, val);
         }
@@ -2250,8 +2385,7 @@
                 const rect = bigTrack.getBoundingClientRect();
                 const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
                 const { tileData } = inspectorTarget;
-                const val = tileData.min + pct * (tileData.max - tileData.min);
-                setInspectorValue(val);
+                setInspectorValue(pctToValue(pct, tileData));
             }
 
             bigThumb.addEventListener('mousedown', e => { e.preventDefault(); dragging = true; });
@@ -2263,8 +2397,8 @@
                 e.preventDefault();
                 if (!inspectorTarget) return;
                 const { tileData } = inspectorTarget;
-                const step = (tileData.max - tileData.min) * 0.01;
-                setInspectorValue(window[tileData.variable] + (e.deltaY < 0 ? step : -step));
+                const curPct = valueToPct(window[tileData.variable], tileData);
+                setInspectorValue(pctToValue(curPct + (e.deltaY < 0 ? 0.01 : -0.01), tileData));
             }, { passive: false });
         })();
 
@@ -2344,6 +2478,7 @@
             if (action === 'toggleMic') return micActive;
             if (action === 'toggleWireframe') return material.wireframe;
             if (action === 'toggleFreeze') return physics.frozen;
+            if (action === 'toggleLabels') return labelsVisible;
             return false;
         }
 
@@ -2651,8 +2786,13 @@
         window.toggleFreeze = toggleFreeze;
         window.toggleWireframe = toggleWireframe;
         window.toggleMic = toggleMic;
+        window.toggleDemo = toggleDemo;
+        window.toggleLabels = toggleLabels;
         window.cycleCoupling = cycleCoupling;
+        window.cycleBoundary = cycleBoundary;
         window.cyclePalette = cyclePalette;
+        window.calmMembrane = calmMembrane;
+        window.stopAndClearAll = stopAndClearAll;
         window.exportHeightmap = exportHeightmap;
         window.addActuator = addActuator;
         window.addCollector = addCollector;
@@ -2670,7 +2810,9 @@
             getActuators: () => actuators,
             getCollectors: () => collectors,
             getCouplingMode: () => COUPLING_MODES[couplingModeIndex],
+            getBoundaryMode: () => BOUNDARY_MODES[boundaryModeIndex],
             getPalette: () => PALETTES[paletteIndex],
+            getLabelsVisible: () => labelsVisible,
             setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); }
         };
 

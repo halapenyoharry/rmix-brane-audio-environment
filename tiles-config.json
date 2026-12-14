@@ -28,6 +28,15 @@
       "icon": "▶"
     },
     {
+      "id": "demo-sine",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleDemo",
+      "color": "#38bdf8",
+      "icon": "∿"
+    },
+    {
       "id": "file-input",
       "type": "button",
       "width": 60,
@@ -41,9 +50,10 @@
       "type": "slider",
       "width": 160,
       "height": 90,
-      "min": 0.02,
-      "max": 0.3,
-      "default": 0.2,
+      "min": 0.001,
+      "max": 0.45,
+      "default": 0.1,
+      "curve": 3.0,
       "variable": "waveSpeed",
       "color": "#4444ff"
     },
@@ -54,7 +64,8 @@
       "height": 90,
       "min": 0,
       "max": 0.05,
-      "default": 0.005,
+      "default": 0.003,
+      "curve": 3.5,
       "variable": "damping",
       "color": "#ff4444"
     },
@@ -63,7 +74,7 @@
       "type": "slider",
       "width": 160,
       "height": 90,
-      "min": 0.5,
+      "min": 0.2,
       "max": 15.0,
       "default": 3.0,
       "variable": "actuatorGain",
@@ -79,24 +90,6 @@
       "default": 100,
       "variable": "gridResolution",
       "color": "#aa44ff"
-    },
-    {
-      "id": "wireframe",
-      "type": "toggle",
-      "width": 60,
-      "height": 60,
-      "action": "toggleWireframe",
-      "color": "#00ffaa",
-      "icon": "⬡"
-    },
-    {
-      "id": "fullscreen",
-      "type": "button",
-      "width": 60,
-      "height": 60,
-      "action": "toggleFullscreen",
-      "color": "#ffffff",
-      "icon": "⛶"
     },
     {
       "id": "palette",
@@ -117,6 +110,15 @@
       "icon": "BND"
     },
     {
+      "id": "boundary",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleBoundary",
+      "color": "#a78bfa",
+      "icon": "FIX"
+    },
+    {
       "id": "freeze",
       "type": "toggle",
       "width": 60,
@@ -135,6 +137,15 @@
       "icon": "📷"
     },
     {
+      "id": "calm",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "calmMembrane",
+      "color": "#34d399",
+      "icon": "⎯"
+    },
+    {
       "id": "clear-all",
       "type": "button",
       "width": 60,
@@ -142,6 +153,33 @@
       "action": "clearAll",
       "color": "#ff5555",
       "icon": "×"
+    },
+    {
+      "id": "wireframe",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleWireframe",
+      "color": "#00ffaa",
+      "icon": "⬡"
+    },
+    {
+      "id": "labels",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleLabels",
+      "color": "#cbd5e1",
+      "icon": "LBL"
+    },
+    {
+      "id": "fullscreen",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "toggleFullscreen",
+      "color": "#ffffff",
+      "icon": "⛶"
     },
     {
       "id": "mini-membrane",
