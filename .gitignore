@@ -2,17 +2,34 @@
 .DS_Store
 Thumbs.db
 
-# Editor
+# Editor and IDE
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
+*.code-workspace
 
 # Logs
 *.log
 npm-debug.log*
 
-# Temporary files
+# Temporary and runtime directories
 *.tmp
 .cache/
+temp/
+sessions/
+node_modules/
+
+# Local droid and session state files (never committed)
+.claude/
+.gemini/
+.consciousness-topology-navigation-graph.json
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+DROIDZ.json
+DROIDZ.md
+.project-bible.json
+songline.json
+droidz-issues.json
