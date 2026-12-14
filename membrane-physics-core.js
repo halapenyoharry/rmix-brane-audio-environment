@@ -14,7 +14,7 @@ class MembranePhysics {
         this.damping = options.damping || 0.00265;
         this.boundaryType = options.boundaryType || 'fixed'; // 'fixed', 'free', 'infinite'
         this.boundaryShape = options.boundaryShape || 'square'; // 'square', 'circle'
-        this.boundaryStiffness = options.boundaryStiffness || 1.0; // 0=free, 1=fixed
+        this.boundaryStiffness = options.boundaryStiffness !== undefined ? options.boundaryStiffness : 0.0; // 0=free Neumann edge, 1=fixed
         this.boundaryAbsorption = options.boundaryAbsorption || 0.0; // 0=reflect, 1=absorb
         this.frozen = false;
 
@@ -64,7 +64,7 @@ class MembranePhysics {
             topHeights: new Float64Array(cells),
             bottomHeights: new Float64Array(cells),
             bottomVelocities: new Float64Array(cells),
-            restThickness: 0.05,
+            restThickness: 0.10,
             stiffness: 0.28,
             damping: 0.45,
             tearThreshold: 0.6
@@ -110,11 +110,13 @@ class MembranePhysics {
     }
 
     /**
-     * Couple a 3D sphere actuator's curved bottom surface to the 2D grid.
+     * Couple a 3D sphere actuator's rigid curved bottom surface to the 2D grid.
+     * Uses exact 3D sphere geometry (no rim-pinning profile multiplication):
+     *   surfaceH(d) = displacement + (R - sqrt(R^2 - d^2)) / waveHeight
      * Supports four modes:
-     *   - 'bonded': kinematic spherical-cap Dirichlet boundary (zero arch gap)
-     *   - 'glue': physical viscoelastic matter layer (compliant, tearable, rebonds)
-     *   - 'mallet': one-way sphere collision (strikes down, separates on lift)
+     *   - 'bonded': inner tangent pad bonded at full displacement + non-penetration across sphere belly
+     *   - 'glue': physical viscoelastic matter layer between 3D sphere surface and free sheet
+     *   - 'mallet': one-way rigid sphere collision (strikes down, separates on lift)
      *   - 'force': soft contactless Gaussian velocity field
      */
     applySphereCoupling({
@@ -136,6 +138,9 @@ class MembranePhysics {
         const h = this.heights;
         const v = this.velocities;
         const driven = this.driven;
+        const cellWorld = (this.membraneSize || 200) / n;
+        const worldR = r * cellWorld;
+        const worldR2 = worldR * worldR;
 
         if (mode === 'glue') {
             const side = 2 * rCeil + 1;
@@ -172,22 +177,22 @@ class MembranePhysics {
                         continue;
                     }
 
-                    const profile = Math.sqrt(r2 - d2) / r;
-                    const targetSurface = displacement * profile;
-                    const ballTopRef = targetSurface + gs.restThickness;
+                    const dWorld2 = d2 * cellWorld * cellWorld;
+                    const curvatureRise = (worldR - Math.sqrt(Math.max(0, worldR2 - dWorld2))) / waveHeight;
+                    const ballBottom = displacement + curvatureRise;
                     const memH = h[gi][gj];
 
-                    if (!gs.exists[k] && Math.abs(targetSurface - memH) <= gs.restThickness * 2.0) {
+                    if (!gs.exists[k] && (ballBottom - memH) <= gs.restThickness) {
                         gs.exists[k] = 1;
-                        gs.topHeights[k] = ballTopRef;
-                        gs.bottomHeights[k] = targetSurface;
+                        gs.topHeights[k] = ballBottom;
+                        gs.bottomHeights[k] = memH;
                         gs.bottomVelocities[k] = 0;
                     }
 
                     if (!gs.exists[k]) continue;
 
-                    gs.topHeights[k] = ballTopRef;
-                    const strain = (gs.topHeights[k] - gs.bottomHeights[k]) - gs.restThickness;
+                    gs.topHeights[k] = ballBottom;
+                    const strain = (gs.topHeights[k] - gs.bottomHeights[k]) - curvatureRise;
 
                     if (Math.abs(strain) > gs.tearThreshold) {
                         gs.exists[k] = 0;
@@ -227,11 +232,6 @@ class MembranePhysics {
         }
 
         if (mode === 'mallet') {
-            const cellWorld = (this.membraneSize || 200) / n;
-            const worldR = r * cellWorld;
-            const worldR2 = worldR * worldR;
-            const centerYWorld = worldR + displacement * waveHeight;
-
             for (let di = -rCeil; di <= rCeil; di++) {
                 const gi = iBase + di;
                 if (gi <= 0 || gi >= n) continue;
@@ -244,8 +244,7 @@ class MembranePhysics {
                     if (d2 >= r2) continue;
 
                     const dWorld2 = d2 * cellWorld * cellWorld;
-                    const surfaceYWorld = centerYWorld - Math.sqrt(Math.max(0, worldR2 - dWorld2));
-                    const surfaceH = surfaceYWorld / waveHeight;
+                    const surfaceH = displacement + (worldR - Math.sqrt(Math.max(0, worldR2 - dWorld2))) / waveHeight;
 
                     if (h[gi][gj] > surfaceH) {
                         h[gi][gj] = surfaceH;
@@ -258,7 +257,10 @@ class MembranePhysics {
             return glueState;
         }
 
-        // Default: 'bonded' (kinematic spherical-cap Dirichlet boundary)
+        // Default: 'bonded' — rigid tangent contact pad + non-penetration across curved 3D sphere belly
+        const bondR = Math.max(1.15, r * 0.38);
+        const bondR2 = bondR * bondR;
+
         for (let di = -rCeil; di <= rCeil; di++) {
             const gi = iBase + di;
             if (gi <= 0 || gi >= n) continue;
@@ -270,14 +272,24 @@ class MembranePhysics {
                 const d2 = dx * dx + dy * dy;
                 if (d2 >= r2) continue;
 
-                const profile = Math.sqrt(r2 - d2) / r;
-                if (driven[gi][gj]) {
-                    h[gi][gj] += displacement * profile;
-                    v[gi][gj] += velocity * profile;
+                if (d2 <= bondR2) {
+                    if (driven[gi][gj]) {
+                        h[gi][gj] = 0.5 * (h[gi][gj] + displacement);
+                        v[gi][gj] = 0.5 * (v[gi][gj] + velocity);
+                    } else {
+                        driven[gi][gj] = 1;
+                        h[gi][gj] = displacement;
+                        v[gi][gj] = velocity;
+                    }
                 } else {
-                    driven[gi][gj] = 1;
-                    h[gi][gj] = displacement * profile;
-                    v[gi][gj] = velocity * profile;
+                    const dWorld2 = d2 * cellWorld * cellWorld;
+                    const surfaceH = displacement + (worldR - Math.sqrt(Math.max(0, worldR2 - dWorld2))) / waveHeight;
+                    if (h[gi][gj] > surfaceH) {
+                        h[gi][gj] = surfaceH;
+                        if (v[gi][gj] > velocity) {
+                            v[gi][gj] = velocity;
+                        }
+                    }
                 }
             }
         }
@@ -343,22 +355,27 @@ class MembranePhysics {
         const v = this.velocities;
 
         if (this.boundaryType === 'infinite') {
-            const absorbWidth = 2;
-            for (let k = 0; k <= n; k++) {
-                if (!driven[0][k]) newHeights[0][k] = 0;
-                if (!driven[n][k]) newHeights[n][k] = 0;
-                if (!driven[k][0]) newHeights[k][0] = 0;
-                if (!driven[k][n]) newHeights[k][n] = 0;
-            }
+            const absorbWidth = Math.max(4, Math.round(n * 0.12));
             for (let i = 1; i < n; i++) {
                 for (let j = 1; j < n; j++) {
                     if (driven[i][j]) continue;
                     const minDist = Math.min(i, n - i, j, n - j);
                     if (minDist < absorbWidth) {
-                        v[i][j] *= 0.1 + 0.9 * (minDist / absorbWidth);
+                        const t = 1 - minDist / absorbWidth;
+                        v[i][j] *= 1 - 0.22 * t * t;
                     }
                 }
             }
+            for (let i = 1; i < n; i++) {
+                if (!driven[0][i]) { newHeights[0][i] = newHeights[1][i]; v[0][i] = v[1][i]; }
+                if (!driven[n][i]) { newHeights[n][i] = newHeights[n - 1][i]; v[n][i] = v[n - 1][i]; }
+                if (!driven[i][0]) { newHeights[i][0] = newHeights[i][1]; v[i][0] = v[i][1]; }
+                if (!driven[i][n]) { newHeights[i][n] = newHeights[i][n - 1]; v[i][n] = v[i][n - 1]; }
+            }
+            if (!driven[0][0]) newHeights[0][0] = newHeights[1][1];
+            if (!driven[0][n]) newHeights[0][n] = newHeights[1][n - 1];
+            if (!driven[n][0]) newHeights[n][0] = newHeights[n - 1][1];
+            if (!driven[n][n]) newHeights[n][n] = newHeights[n - 1][n - 1];
         } else if (this.boundaryShape === 'circle') {
             const centerX = n / 2;
             const centerY = n / 2;
@@ -382,18 +399,18 @@ class MembranePhysics {
         } else {
             if (this.boundaryType === 'fixed') {
                 for (let i = 0; i <= n; i++) {
-                    if (!driven[0][i]) newHeights[0][i] = 0;
-                    if (!driven[n][i]) newHeights[n][i] = 0;
-                    if (!driven[i][0]) newHeights[i][0] = 0;
-                    if (!driven[i][n]) newHeights[i][n] = 0;
+                    if (!driven[0][i]) { newHeights[0][i] = 0; v[0][i] = 0; }
+                    if (!driven[n][i]) { newHeights[n][i] = 0; v[n][i] = 0; }
+                    if (!driven[i][0]) { newHeights[i][0] = 0; v[i][0] = 0; }
+                    if (!driven[i][n]) { newHeights[i][n] = 0; v[i][n] = 0; }
                 }
             } else if (this.boundaryType === 'free') {
                 const scale = 1 - this.boundaryStiffness;
                 for (let i = 1; i < n; i++) {
-                    if (!driven[0][i]) newHeights[0][i] = newHeights[1][i] * scale;
-                    if (!driven[n][i]) newHeights[n][i] = newHeights[n - 1][i] * scale;
-                    if (!driven[i][0]) newHeights[i][0] = newHeights[i][1] * scale;
-                    if (!driven[i][n]) newHeights[i][n] = newHeights[i][n - 1] * scale;
+                    if (!driven[0][i]) { newHeights[0][i] = newHeights[1][i] * scale; v[0][i] = v[1][i] * scale; }
+                    if (!driven[n][i]) { newHeights[n][i] = newHeights[n - 1][i] * scale; v[n][i] = v[n - 1][i] * scale; }
+                    if (!driven[i][0]) { newHeights[i][0] = newHeights[i][1] * scale; v[i][0] = v[i][1] * scale; }
+                    if (!driven[i][n]) { newHeights[i][n] = newHeights[i][n - 1] * scale; v[i][n] = v[i][n - 1] * scale; }
                 }
                 if (!driven[0][0]) newHeights[0][0] = newHeights[1][1] * scale;
                 if (!driven[0][n]) newHeights[0][n] = newHeights[1][n - 1] * scale;
@@ -446,7 +463,7 @@ class MembranePhysics {
      * Set wave speed (c = √(T/ρ))
      */
     setWaveSpeed(speed) {
-        this.waveSpeed = Math.max(0.0, Math.min(0.8, speed));
+        this.waveSpeed = Math.max(0.0, Math.min(0.85, speed));
     }
 
     /**
