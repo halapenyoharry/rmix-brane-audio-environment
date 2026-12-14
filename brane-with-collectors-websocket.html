@@ -2,10 +2,8 @@
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Audio-Reactive Membrane - Fixed</title>
+    <title>rmix-BAE — Brane Audio Environment</title>
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400&display=swap');
-
         * {
             margin: 0;
             padding: 0;
@@ -15,7 +13,7 @@
         body {
             background: #0a0e27; /* midnight alaska */
             color: #00e5ff; /* intense cyan */
-            font-family: 'JetBrains Mono', 'Courier New', monospace;
+            font-family: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, 'Courier New', monospace;
             overflow: hidden;
             height: 100vh;
         }
@@ -74,6 +72,14 @@
             cursor: move;
         }
 
+        /* Keyboard keys */
+        .white-key.key-active {
+            background: linear-gradient(to bottom, #00e5ff, #008fa0) !important;
+        }
+        .black-key.key-active {
+            background: linear-gradient(to bottom, #00b8d4, #006070) !important;
+        }
+
         .param-visual {
             width: 100%;
             height: 100%;
@@ -124,7 +130,7 @@
             width: 280px;
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6), 0 0 20px rgba(0, 229, 255, 0.1);
             backdrop-filter: blur(20px);
-            font-family: 'JetBrains Mono', monospace;
+            font-family: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, 'Courier New', monospace;
             color: #00e5ff;
             user-select: none;
         }
@@ -177,7 +183,7 @@
             border: 1px solid rgba(0, 229, 255, 0.25);
             border-radius: 4px;
             color: #00e5ff;
-            font-family: 'JetBrains Mono', monospace;
+            font-family: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, 'Courier New', monospace;
             font-size: 12px;
             padding: 4px 8px;
             width: 100%;
@@ -219,7 +225,7 @@
             border: 1px solid rgba(0, 229, 255, 0.2);
             border-radius: 4px;
             color: rgba(0, 229, 255, 0.6);
-            font-family: 'JetBrains Mono', monospace;
+            font-family: 'JetBrains Mono', 'SF Mono', Menlo, Monaco, 'Courier New', monospace;
             font-size: 9px;
             text-transform: uppercase;
             letter-spacing: 1px;
@@ -271,8 +277,9 @@
     <script src="three.min.js"></script>
     <script src="OrbitControls.js"></script>
 
-    <!-- Load D3.js for UI controls -->
-    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <!-- Load D3.js and Stats locally -->
+    <script src="d3.v7.min.js"></script>
+    <script src="stats.min.js"></script>
     
     <script src="membrane-physics-core.js"></script>
     <script src="src/audio/MicrophoneInput.js"></script>
@@ -323,6 +330,41 @@
         controls.enableDamping = true;
         controls.dampingFactor = 0.05;
         controls.target.set(0, 0, 0);
+
+        // Performance monitor (press P to toggle, Shift+P to log report)
+        const stats = new Stats();
+        stats.domElement.style.cssText = 'position:fixed;bottom:0;left:0;cursor:pointer;opacity:0.9;z-index:10000;display:none;transform:scale(2);transform-origin:bottom left;';
+        document.body.appendChild(stats.domElement);
+        let statsVisible = false;
+
+        const perfLog = { frames: [], spikes: [], startTime: performance.now() };
+        function logFrame(dt) {
+            perfLog.frames.push(dt);
+            if (perfLog.frames.length > 600) perfLog.frames.shift();
+            if (dt > 33) perfLog.spikes.push({ time: (performance.now() - perfLog.startTime) / 1000, dt: dt.toFixed(1) });
+            if (perfLog.spikes.length > 100) perfLog.spikes.shift();
+        }
+        let lastFrameTime = performance.now();
+
+        document.addEventListener('keydown', (e) => {
+            if (e.target && e.target.tagName === 'INPUT') return;
+            if (e.key === 'p' && !e.shiftKey) {
+                statsVisible = !statsVisible;
+                stats.domElement.style.display = statsVisible ? 'block' : 'none';
+            }
+            if (e.key === 'P' && e.shiftKey) {
+                const avg = perfLog.frames.reduce((a, b) => a + b, 0) / Math.max(1, perfLog.frames.length);
+                const max = perfLog.frames.length ? Math.max(...perfLog.frames) : 0;
+                const min = perfLog.frames.length ? Math.min(...perfLog.frames) : 0;
+                console.log('=== PERF REPORT ===');
+                console.log(`Frames sampled: ${perfLog.frames.length}`);
+                console.log(`Avg frame: ${avg.toFixed(1)}ms (${avg > 0 ? (1000/avg).toFixed(0) : 0} FPS)`);
+                console.log(`Min: ${min.toFixed(1)}ms  Max: ${max.toFixed(1)}ms`);
+                console.log(`Spikes (>33ms): ${perfLog.spikes.length}`);
+                console.log(`Grid: ${gridSize}x${gridSize}, Actuators: ${actuators.length}, Collectors: ${collectors.length}`);
+                console.log('===================');
+            }
+        });
 
         // Lighting optimized for Harold's colors
         const ambientLight = new THREE.AmbientLight(0x1a237e, 0.4);
@@ -495,123 +537,147 @@
         let visualizerAnalyser = null;
         let visualizerAnimationId = null;
 
-        // Actuator class
+        // Coupling modes for 2D curved sphere-surface interaction
+        const COUPLING_MODES = [
+            { id: 'bonded', label: 'Bonded', badge: 'BND', desc: 'Bonded driver (membrane wraps sphere surface)' },
+            { id: 'glue',   label: 'Glue',   badge: 'GLU', desc: 'Viscoelastic glue layer (compliant, tearable matter)' },
+            { id: 'mallet', label: 'Mallet', badge: 'MLT', desc: 'One-way mallet (strikes down, lifts free into air)' },
+            { id: 'force',  label: 'Force',  badge: 'FRC', desc: 'Soft Gaussian force field (contactless)' }
+        ];
+        let couplingModeIndex = 0;
+
+        // 64-tap normalized Hann window for zero-DC sub-frame audio signal extraction
+        const HANN64 = new Float64Array(64);
+        {
+            let hannSum = 0;
+            for (let i = 0; i < 64; i++) {
+                const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 63));
+                HANN64[i] = w;
+                hannSum += w;
+            }
+            for (let i = 0; i < 64; i++) HANN64[i] /= hannSum;
+        }
+
+        // Actuator class — curved sphere surface coupled directly to full-resolution grid
         class Actuator {
             constructor(x, y, channel = 'mono') {
                 this.x = x;
                 this.y = y;
-                this.gridX = Math.round(((y + membraneSize/2) / membraneSize) * gridSize);
-                this.gridY = Math.round(((x + membraneSize/2) / membraneSize) * gridSize);
+                this.updateGridCoords();
                 this.channel = channel;
                 this.gain = 1.0;
                 this.visual = null;
                 this.demoPhase = Math.random() * Math.PI * 2;
-                
-                // Visual properties
+
+                // Visual and physical properties
                 this.currentAmplitude = 0;
-                this.baseSize = 2.0; // Visual radius
+                this.smoothedDisp = 0;
+                this.prevDisp = 0;
+                this.lastDisplacement = 0;
+                this.glueState = null;
+                this.baseSize = 2.0;
                 this.baseColor = new THREE.Color();
-                
-                // Assign mapped properties (random size for variety since we don't have drag-size yet)
-                // Use deterministic random based on position so it doesn't flicker on reload if we saved
+
+                // Deterministic sphere size from position (15-50mm -> 4.5-8.5 world units)
                 const seed = Math.abs(x * y * 1000);
-                const randomSize = 15 + (seed % 35); // 15-50mm range
-                
+                const randomSize = 15 + (seed % 35);
+                this.worldRadius = 4.5 + ((randomSize - 15) / 35) * 4.0;
+
                 if (mapper) {
                     const freq = mapper.sizeToFrequency(randomSize);
                     const hue = mapper.frequencyToColor(freq);
                     this.baseColor.setHSL(hue / 360, 1.0, 0.5);
                 } else {
-                    // Fallback colors if mapper not ready
                     if (channel === 'left') this.baseColor.setHex(0xff00ff);
                     else if (channel === 'right') this.baseColor.setHex(0x00ffff);
                     else this.baseColor.setHex(0xffff00);
                 }
             }
 
+            updateGridCoords() {
+                this.gridXf = ((this.y + membraneSize / 2) / membraneSize) * gridSize;
+                this.gridYf = ((this.x + membraneSize / 2) / membraneSize) * gridSize;
+                this.gridX = Math.max(0, Math.min(gridSize, Math.round(this.gridXf)));
+                this.gridY = Math.max(0, Math.min(gridSize, Math.round(this.gridYf)));
+                this.glueState = null;
+            }
+
             apply() {
-                let force = 0;
-                
+                let targetDisp = 0;
+                let isDemo = false;
+
                 if (demoMode) {
-                    // Demo sine waves
-                    const time = Date.now() * 0.001;
-                    force = Math.sin(time * 2 + this.demoPhase) * 2;
+                    isDemo = true;
+                    const t = performance.now() * 0.001;
+                    targetDisp = Math.sin(t * 2.2 + this.demoPhase) * 0.42 * (window.actuatorGain / 3.0);
                 } else if (audioEnabled && leftAudioData && rightAudioData) {
-                    // Use actual audio samples from correct channel
                     let sum = 0;
-                    let audioData;
+                    const lenL = leftAudioData.length;
+                    const start = Math.max(0, lenL - 64);
+                    const count = lenL - start;
 
-                    // Select the correct channel data
                     if (this.channel === 'left') {
-                        audioData = leftAudioData;
+                        for (let i = 0; i < count; i++) sum += leftAudioData[start + i] * HANN64[i];
                     } else if (this.channel === 'right') {
-                        audioData = rightAudioData;
+                        const startR = Math.max(0, rightAudioData.length - 64);
+                        const countR = rightAudioData.length - startR;
+                        for (let i = 0; i < countR; i++) sum += rightAudioData[startR + i] * HANN64[i];
                     } else {
-                        // Mono - mix both channels
-                        // Average samples from both L and R
-                        for (let i = 0; i < leftAudioData.length; i++) {
-                            sum += leftAudioData[i] + rightAudioData[i];
+                        for (let i = 0; i < count; i++) {
+                            sum += 0.5 * (leftAudioData[start + i] + rightAudioData[start + i]) * HANN64[i];
                         }
-                        const avg = sum / (leftAudioData.length * 2);
-                        force = avg * window.actuatorGain; // float samples: silence is exactly 0 (no DC offset)
-                        audioData = null;  // Skip single-channel processing below
                     }
 
-                    // Process single channel (left or right)
-                    if (audioData) {
-                        for (let i = 0; i < audioData.length; i++) {
-                            sum += audioData[i];
-                        }
-                        const avg = sum / audioData.length;
-                        // Audio sample is the force: -1..1, silence = 0
-                        force = avg * window.actuatorGain; // float samples: silence is exactly 0 (no DC offset)
-                    }
+                    targetDisp = sum * 0.35 * window.actuatorGain;
                 }
-                
-                // Store amplitude for visual pulsing (smoothed)
-                const targetAmp = Math.abs(force);
+
+                if (isDemo) {
+                    this.smoothedDisp = targetDisp;
+                } else if (Math.abs(targetDisp) < 1e-6 && Math.abs(this.smoothedDisp) < 1e-5) {
+                    this.smoothedDisp = 0;
+                } else {
+                    this.smoothedDisp = this.smoothedDisp * 0.28 + targetDisp * 0.72;
+                }
+
+                const disp = this.smoothedDisp;
+                const dispVel = disp - this.prevDisp;
+                this.prevDisp = disp;
+                this.lastDisplacement = disp;
+
+                const targetAmp = Math.min(1.0, Math.abs(disp) * 2.0);
                 this.currentAmplitude += (targetAmp - this.currentAmplitude) * 0.2;
 
-                // Apply force to membrane as an actuator
                 if (this.gridX >= 0 && this.gridX <= gridSize &&
                     this.gridY >= 0 && this.gridY <= gridSize) {
-
-                    // Height above membrane drives coupling strength (inverse square)
-                    const memSurface = physics.heights[this.gridX] && physics.heights[this.gridX][this.gridY]
-                        ? physics.heights[this.gridX][this.gridY] : 0;
-                    const height = Math.max(0.5, 2 + memSurface * 0.8);
-                    const heightGain = 4.0 / (1 + Math.pow(height / 4.0, 2));
-                    const scaledForce = force * heightGain;
-
-                    // Gaussian spread — size drives footprint radius
-                    const fRadius = Math.max(2, Math.round(this.baseSize * 1.5));
-                    for (let i = -fRadius; i <= fRadius; i++) {
-                        for (let j = -fRadius; j <= fRadius; j++) {
-                            const gi = this.gridX + i;
-                            const gj = this.gridY + j;
-                            if (gi >= 0 && gi <= gridSize && gj >= 0 && gj <= gridSize) {
-                                const gaussian = Math.exp(-(i*i + j*j) / (fRadius * fRadius * 0.5));
-                                physics.velocities[gi][gj] += scaledForce * gaussian * 0.1;
-                            }
-                        }
-                    }
-
-                    if (this.visual) {
-                        this.updateVisual();
-                    }
+                    const radiusCells = this.worldRadius / (membraneSize / gridSize);
+                    const modeId = COUPLING_MODES[couplingModeIndex].id;
+                    this.glueState = physics.applySphereCoupling({
+                        gridX: this.gridXf,
+                        gridY: this.gridYf,
+                        radiusCells,
+                        displacement: disp,
+                        velocity: dispVel,
+                        mode: modeId,
+                        waveHeight: material.uniforms.waveHeight.value,
+                        glueState: this.glueState
+                    });
                 }
             }
-            
+
             updateVisual() {
                 if (!this.visual) return;
 
-                // Track membrane surface — piston motion
-                const memHeight = physics.heights[this.gridX] && physics.heights[this.gridX][this.gridY]
-                    ? physics.heights[this.gridX][this.gridY] : 0;
-                this.visual.position.y = 2 + memHeight * 0.8;
+                const waveH = material.uniforms.waveHeight.value;
+                const modeId = COUPLING_MODES[couplingModeIndex].id;
+                const memHeight = physics.getHeightAt(this.gridX, this.gridY);
 
-                // Opacity pulses with amplitude — size stays fixed (size = frequency/footprint)
-                this.visual.material.opacity = 0.6 + (this.currentAmplitude * 0.4);
+                if (modeId === 'mallet') {
+                    this.visual.position.y = this.worldRadius + this.lastDisplacement * waveH;
+                } else {
+                    this.visual.position.y = this.worldRadius + memHeight * waveH;
+                }
+
+                this.visual.material.opacity = 0.65 + (this.currentAmplitude * 0.32);
             }
         }
 
@@ -672,7 +738,79 @@
 
         // Helper functions for membrane operations
         function resetMembrane() {
-            initializeArrays();
+            physics.reset();
+        }
+
+        function toggleFreeze() {
+            physics.setFrozen(!physics.frozen);
+            updateToggleStates();
+        }
+
+        function cycleCoupling() {
+            couplingModeIndex = (couplingModeIndex + 1) % COUPLING_MODES.length;
+            actuators.forEach(a => { a.glueState = null; });
+            const mode = COUPLING_MODES[couplingModeIndex];
+            const btn = document.querySelector('#tile-coupling .coupling-btn');
+            if (btn) {
+                btn.textContent = mode.badge;
+                btn.title = `Coupling: ${mode.desc} (click or press B for next)`;
+            }
+            return mode;
+        }
+
+        function cyclePalette() {
+            paletteIndex = (paletteIndex + 1) % PALETTES.length;
+            const pal = PALETTES[paletteIndex];
+            material.uniforms.useSpectrum.value = pal.spectrum ? 1.0 : 0.0;
+            material.uniforms.stops.value = paletteStopsVec3(pal);
+            const btn = document.querySelector('#tile-palette .palette-btn');
+            if (btn && btn.paletteSwatch) {
+                btn.paletteSwatch.style.background = paletteCss(pal);
+                btn.title = `Colours: ${pal.name} (click for next)`;
+            }
+            return pal;
+        }
+
+        function exportHeightmap(download = true) {
+            const size = gridSize + 1;
+            const heights = physics.heights;
+            let maxAbs = 0;
+            for (let i = 0; i < size; i++) {
+                for (let j = 0; j < size; j++) {
+                    const a = Math.abs(heights[i][j]);
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+            const range = maxAbs || 1;
+
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx2d = canvas.getContext('2d');
+            const imageData = ctx2d.createImageData(size, size);
+            const data = imageData.data;
+
+            for (let i = 0; i < size; i++) {
+                for (let j = 0; j < size; j++) {
+                    const h = heights[i][j];
+                    const byte = Math.max(0, Math.min(255, Math.round(128 + (h / range) * 127)));
+                    const px = (i * size + j) * 4;
+                    data[px] = byte;
+                    data[px + 1] = byte;
+                    data[px + 2] = byte;
+                    data[px + 3] = 255;
+                }
+            }
+            ctx2d.putImageData(imageData, 0, 0);
+
+            if (download) {
+                const link = document.createElement('a');
+                link.download = `brane-heightmap-${Date.now()}.png`;
+                link.href = canvas.toDataURL('image/png');
+                link.click();
+            }
+
+            return canvas;
         }
 
         // Toggle wireframe — one job
@@ -681,7 +819,7 @@
             updateToggleStates();
         }
 
-        // Rebuild mesh + physics at new grid resolution — one job
+        // Rebuild mesh + physics at new grid resolution while preserving actors
         window.gridResolution = 100;
         let rebuildThrottle = null;
         function rebuildMesh(newSize) {
@@ -689,16 +827,17 @@
             if (newSize === gridSize) return;
             gridSize = newSize;
 
-            // Rebuild Three.js geometry
             membrane.geometry.dispose();
             membrane.geometry = new THREE.PlaneGeometry(membraneSize, membraneSize, gridSize, gridSize);
 
-            // Rebuild physics at new resolution (clears state)
             physics.setGridSize(gridSize);
 
-            // Clear actuators/collectors — their grid coords are now stale
-            clearActuators();
-            clearCollectors();
+            actuators.forEach(act => act.updateGridCoords());
+            collectors.forEach(col => {
+                col.gridX = Math.max(0, Math.min(gridSize, Math.round(((col.y + membraneSize / 2) / membraneSize) * gridSize)));
+                col.gridY = Math.max(0, Math.min(gridSize, Math.round(((col.x + membraneSize / 2) / membraneSize) * gridSize)));
+            });
+            updateMiniMembrane();
         }
 
         function clearActuators() {
@@ -728,18 +867,20 @@
             const actuator = new Actuator(x, y, channel);
             actuators.push(actuator);
 
-            // Use the baseColor determined in constructor (via mapper or fallback)
-            const material = new THREE.MeshBasicMaterial({
+            const sphereMat = new THREE.MeshPhongMaterial({
                 color: actuator.baseColor,
+                emissive: actuator.baseColor,
+                emissiveIntensity: 0.35,
+                shininess: 60,
                 transparent: true,
-                opacity: 0.7
+                opacity: 0.78
             });
 
             const indicator = new THREE.Mesh(
-                new THREE.SphereGeometry(2, 16, 16),
-                material
+                new THREE.SphereGeometry(actuator.worldRadius, 24, 24),
+                sphereMat
             );
-            indicator.position.set(x, 2, y);
+            indicator.position.set(x, actuator.worldRadius, y);
             scene.add(indicator);
             actuator.visual = indicator;
 
@@ -876,8 +1017,8 @@
                         rightAnalyser = micInput.analyserR;
                         
                         // Alloc buffers
-                        leftAudioData = new Float32Array(leftAnalyser.frequencyBinCount);
-                        rightAudioData = new Float32Array(rightAnalyser.frequencyBinCount);
+                        leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                        rightAudioData = new Float32Array(rightAnalyser.fftSize);
                     }
                     
                     console.log('Microphone input started');
@@ -1060,6 +1201,158 @@
 
             console.log('Playing loop:', loopFile);
         }
+
+        // ─── Keyboard Instrument (Raw Oscillators) ──────────────────────
+        let keyboardGainNode = null;
+        let keyboardActive = false;
+        let keyboardOctave = 4; // Middle C octave
+        let activeNotes = {}; // pitch -> { osc, gain }
+        const waveforms = ['sine', 'triangle', 'sawtooth', 'square'];
+        let currentWaveformIndex = 0;
+        let keyboardDisplayElement = null;
+
+        function initKeyboard() {
+            if (!audioContext) audioContext = new AudioContext();
+            if (audioContext.state === 'suspended') {
+                audioContext.resume();
+            }
+            if (keyboardGainNode) return;
+
+            keyboardGainNode = audioContext.createGain();
+            keyboardGainNode.gain.value = 0.3;
+            keyboardGainNode.connect(audioContext.destination);
+
+            if (!leftAnalyser || !rightAnalyser) {
+                leftAnalyser = audioContext.createAnalyser();
+                leftAnalyser.fftSize = 256;
+                leftAnalyser.smoothingTimeConstant = 0.3;
+                rightAnalyser = audioContext.createAnalyser();
+                rightAnalyser.fftSize = 256;
+                rightAnalyser.smoothingTimeConstant = 0.3;
+                leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                rightAudioData = new Float32Array(rightAnalyser.fftSize);
+            }
+
+            keyboardGainNode.connect(leftAnalyser);
+            keyboardGainNode.connect(rightAnalyser);
+        }
+
+        function midiToFreq(pitch) {
+            return 440 * Math.pow(2, (pitch - 69) / 12);
+        }
+
+        function keyboardNoteOn(pitch) {
+            initKeyboard();
+            if (activeNotes[pitch]) {
+                activeNotes[pitch].gain.gain.cancelScheduledValues(audioContext.currentTime);
+                activeNotes[pitch].gain.gain.setValueAtTime(0, audioContext.currentTime);
+                activeNotes[pitch].osc.stop();
+                delete activeNotes[pitch];
+            }
+
+            const osc = audioContext.createOscillator();
+            osc.type = waveforms[currentWaveformIndex];
+            osc.frequency.setValueAtTime(midiToFreq(pitch), audioContext.currentTime);
+
+            const noteGain = audioContext.createGain();
+            noteGain.gain.setValueAtTime(0, audioContext.currentTime);
+            noteGain.gain.linearRampToValueAtTime(1.0, audioContext.currentTime + 0.01);
+
+            osc.connect(noteGain);
+            noteGain.connect(keyboardGainNode);
+            osc.start();
+
+            activeNotes[pitch] = { osc, gain: noteGain };
+            audioEnabled = true;
+            demoMode = false;
+        }
+
+        function keyboardNoteOff(pitch) {
+            if (!activeNotes[pitch]) return;
+            const note = activeNotes[pitch];
+            const now = audioContext.currentTime;
+            note.gain.gain.cancelScheduledValues(now);
+            note.gain.gain.setValueAtTime(note.gain.gain.value, now);
+            note.gain.gain.linearRampToValueAtTime(0, now + 0.05);
+            note.osc.stop(now + 0.06);
+            delete activeNotes[pitch];
+        }
+
+        function switchInstrument(direction) {
+            currentWaveformIndex = (currentWaveformIndex + direction + waveforms.length) % waveforms.length;
+            return waveforms[currentWaveformIndex];
+        }
+
+        function toggleKeyboard() {
+            keyboardActive = !keyboardActive;
+            if (keyboardActive) initKeyboard();
+            const kbBadge = document.querySelector('#tile-keyboard .kb-toggle');
+            if (kbBadge) {
+                kbBadge.style.opacity = keyboardActive ? '1' : '0.45';
+                kbBadge.style.borderColor = keyboardActive ? '#00e5ff' : 'rgba(0, 229, 255, 0.25)';
+            }
+        }
+
+        const keyMap = {
+            'a': 0,  // C
+            'w': 1,  // C#
+            's': 2,  // D
+            'e': 3,  // D#
+            'd': 4,  // E
+            'f': 5,  // F
+            't': 6,  // F#
+            'g': 7,  // G
+            'y': 8,  // G#
+            'h': 9,  // A
+            'u': 10, // A#
+            'j': 11, // B
+            'k': 12  // C (next octave)
+        };
+
+        document.addEventListener('keydown', (e) => {
+            if (e.target && e.target.tagName === 'INPUT') return;
+            if (!keyboardActive || e.repeat) return;
+            const note = keyMap[e.key.toLowerCase()];
+            if (note !== undefined) {
+                const pitch = keyboardOctave * 12 + note;
+                keyboardNoteOn(pitch);
+                const keyEl = document.querySelector(`[data-pitch="${pitch}"]`);
+                if (keyEl) keyEl.classList.add('key-active');
+            }
+            if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+                keyboardOctave = Math.min(7, keyboardOctave + 1);
+                updateKeyboardDisplay();
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+                keyboardOctave = Math.max(1, keyboardOctave - 1);
+                updateKeyboardDisplay();
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            if (e.target && e.target.tagName === 'INPUT') return;
+            if (!keyboardActive) return;
+            const note = keyMap[e.key.toLowerCase()];
+            if (note !== undefined) {
+                const pitch = keyboardOctave * 12 + note;
+                keyboardNoteOff(pitch);
+                const keyEl = document.querySelector(`[data-pitch="${pitch}"]`);
+                if (keyEl) keyEl.classList.remove('key-active');
+            }
+        });
+
+        function updateKeyboardDisplay() {
+            if (!keyboardDisplayElement) return;
+            const keys = keyboardDisplayElement.querySelectorAll('.piano-key');
+            keys.forEach((key) => {
+                const noteInOctave = parseInt(key.dataset.note);
+                key.dataset.pitch = keyboardOctave * 12 + noteInOctave;
+            });
+            const octaveLabel = keyboardDisplayElement.querySelector('.octave-label');
+            if (octaveLabel) octaveLabel.textContent = `C${keyboardOctave}`;
+        }
+
+        // ─── End Keyboard Instrument ──────────────────────────────────────
 
         // Update audio data from stereo channels
         function updateAudioData() {
@@ -1282,6 +1575,9 @@
 
         // Keyboard controls
         document.addEventListener('keydown', async (e) => {
+            if (e.target && e.target.tagName === 'INPUT') return;
+            if (keyboardActive && keyMap[e.key.toLowerCase()] !== undefined) return;
+
             // Shift+H to toggle controls
             if (e.shiftKey && (e.key === 'h' || e.key === 'H')) {
                 const container = document.getElementById('controls-container');
@@ -1313,6 +1609,8 @@
                     }
                 }
                 updateAudioToggles();
+            } else if (e.key === 'b' || e.key === 'B') {
+                cycleCoupling();
             } else if (e.key === 'r' || e.key === 'R') {
                 resetMembrane();
             } else if (e.key === 'c' || e.key === 'C') {
@@ -1361,22 +1659,32 @@
         function animate() {
             requestAnimationFrame(animate);
 
+            const now = performance.now();
+            logFrame(now - lastFrameTime);
+            lastFrameTime = now;
+            stats.update();
+
+            physics.clearDriven();
+
             // Update audio data
             updateAudioData();
 
             // Update audio visualizers on tiles
             updateAudioVisualizers();
 
-            // Apply actuators
+            // Couple actuators to membrane
             actuators.forEach(actuator => {
                 actuator.apply();
             });
 
             updatePhysics();
 
-            // Collectors sample automatically in audio processor callback
+            // Update actuator sphere visuals using post-step membrane heights
+            actuators.forEach(actuator => {
+                actuator.updateVisual();
+            });
 
-            material.uniforms.time.value = Date.now() * 0.001;
+            material.uniforms.time.value = now * 0.001;
 
             controls.update();
             renderer.render(scene, camera);
@@ -1402,19 +1710,23 @@
             // Row 1 (y=10): mini-membrane | input toggles | physics sliders
             // Row 2 (y=80): utilities
             const defaultPositions = {
-                'mini-membrane':  { x: 10,  y: 10 },
-                'tab-capture':    { x: 140, y: 10 },
-                'mic-input':      { x: 205, y: 10 },
-                'demo-loops':     { x: 270, y: 10 },
-                'file-input':     { x: 335, y: 10 },
-                'wave-speed':     { x: 410, y: 10 },
-                'gain':           { x: 580, y: 10 },
-                'damping':        { x: 750, y: 10 },
-                'clear-all':      { x: 920, y: 10 },
-                'fullscreen':     { x: 990, y: 10 },
-                'wireframe':      { x: 1060, y: 10 },
-                'grid-size':      { x: 1130, y: 10 },
-                'palette':        { x: 140, y: 80 },
+                'mini-membrane':    { x: 10,   y: 10 },
+                'tab-capture':      { x: 140,  y: 10 },
+                'mic-input':        { x: 205,  y: 10 },
+                'demo-loops':       { x: 270,  y: 10 },
+                'file-input':       { x: 335,  y: 10 },
+                'wave-speed':       { x: 410,  y: 10 },
+                'gain':             { x: 580,  y: 10 },
+                'damping':          { x: 750,  y: 10 },
+                'grid-size':        { x: 920,  y: 10 },
+                'wireframe':        { x: 1090, y: 10 },
+                'fullscreen':       { x: 1155, y: 10 },
+                'palette':          { x: 140,  y: 80 },
+                'coupling':         { x: 205,  y: 80 },
+                'freeze':           { x: 270,  y: 80 },
+                'export-heightmap': { x: 335,  y: 80 },
+                'clear-all':        { x: 1090, y: 80 },
+                'keyboard':         { x: Math.max(10, Math.round((window.innerWidth - 320) / 2)), y: Math.max(160, window.innerHeight - 115) }
             };
             tilesConfig.tiles.forEach(tile => {
                 tilePositions[tile.id] = defaultPositions[tile.id] || { x: 10, y: 10 };
@@ -1497,6 +1809,8 @@
                 createButtonTile(visual, tileData);
             } else if (tileData.type === 'slider') {
                 createSliderTile(visual, tileData);
+            } else if (tileData.type === 'keyboard') {
+                createKeyboardTile(visual, tileData);
             } else if (tileData.type === 'mini-membrane') {
                 createMiniMembraneTile(visual, tileData);
             }
@@ -1620,6 +1934,7 @@
             }
 
             if (tileData.action === 'cyclePalette') {
+                button.classList.add('palette-btn');
                 button.textContent = '';
                 const sw = document.createElement('div');
                 sw.style.cssText = 'width: 70%; height: 40%; border-radius: 4px; pointer-events: none;';
@@ -1627,6 +1942,16 @@
                 button.appendChild(sw);
                 button.paletteSwatch = sw;
                 button.title = `Colours: ${PALETTES[paletteIndex].name} (click for next)`;
+            } else if (tileData.action === 'cycleCoupling') {
+                button.classList.add('coupling-btn');
+                button.style.fontSize = '13px';
+                button.style.fontWeight = '700';
+                button.style.letterSpacing = '1px';
+                const mode = COUPLING_MODES[couplingModeIndex];
+                button.textContent = mode.badge;
+                button.title = `Coupling: ${mode.desc} (click or press B for next)`;
+            } else if (tileData.action === 'exportHeightmap') {
+                button.title = 'Export heightmap PNG';
             }
 
             button.addEventListener('click', () => {
@@ -1638,12 +1963,11 @@
                     clearActuators();
                     clearCollectors();
                 } else if (tileData.action === 'cyclePalette') {
-                    paletteIndex = (paletteIndex + 1) % PALETTES.length;
-                    const pal = PALETTES[paletteIndex];
-                    material.uniforms.useSpectrum.value = pal.spectrum ? 1.0 : 0.0;
-                    material.uniforms.stops.value = paletteStopsVec3(pal);
-                    button.paletteSwatch.style.background = paletteCss(pal);
-                    button.title = `Colours: ${pal.name} (click for next)`;
+                    cyclePalette();
+                } else if (tileData.action === 'cycleCoupling') {
+                    cycleCoupling();
+                } else if (tileData.action === 'exportHeightmap') {
+                    exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
                     if (!document.fullscreenElement) {
                         document.documentElement.requestFullscreen();
@@ -2019,6 +2343,7 @@
             if (action === 'captureTab') return tabAudioActive;
             if (action === 'toggleMic') return micActive;
             if (action === 'toggleWireframe') return material.wireframe;
+            if (action === 'toggleFreeze') return physics.frozen;
             return false;
         }
 
@@ -2037,6 +2362,226 @@
         // Keep old update function for backwards compat
         function updateAudioToggles() {
             updateToggleStates();
+        }
+
+        // Keyboard tile — one octave piano, octave arrows, instrument switcher
+        function createKeyboardTile(visual, tileData) {
+            const container = document.createElement('div');
+            container.style.cssText = `
+                width: 100%; height: 100%;
+                display: flex; flex-direction: column;
+                background: rgba(10, 14, 39, 0.8);
+                border-radius: 6px; overflow: hidden;
+                user-select: none;
+            `;
+
+            const topBar = document.createElement('div');
+            topBar.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 2px 6px; height: 22px; flex-shrink: 0;
+                background: rgba(0, 229, 255, 0.08);
+                border-bottom: 1px solid rgba(0, 229, 255, 0.15);
+                font-size: 10px; color: #00e5ff;
+            `;
+
+            const octaveGroup = document.createElement('div');
+            octaveGroup.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+
+            const octDown = document.createElement('span');
+            octDown.textContent = '◀';
+            octDown.style.cssText = 'cursor: pointer; opacity: 0.6; font-size: 9px;';
+            octDown.addEventListener('click', (e) => {
+                e.stopPropagation();
+                keyboardOctave = Math.max(1, keyboardOctave - 1);
+                updateKeyboardDisplay();
+            });
+
+            const octLabel = document.createElement('span');
+            octLabel.className = 'octave-label';
+            octLabel.textContent = `C${keyboardOctave}`;
+            octLabel.style.cssText = 'min-width: 20px; text-align: center; font-size: 10px;';
+
+            const octUp = document.createElement('span');
+            octUp.textContent = '▶';
+            octUp.style.cssText = 'cursor: pointer; opacity: 0.6; font-size: 9px;';
+            octUp.addEventListener('click', (e) => {
+                e.stopPropagation();
+                keyboardOctave = Math.min(7, keyboardOctave + 1);
+                updateKeyboardDisplay();
+            });
+
+            octaveGroup.appendChild(octDown);
+            octaveGroup.appendChild(octLabel);
+            octaveGroup.appendChild(octUp);
+
+            const kbToggle = document.createElement('span');
+            kbToggle.className = 'kb-toggle';
+            kbToggle.textContent = 'KB';
+            kbToggle.title = 'Toggle computer-keyboard playing (A-K)';
+            kbToggle.style.cssText = 'cursor: pointer; opacity: 0.45; font-size: 9px; padding: 1px 4px; border: 1px solid rgba(0, 229, 255, 0.25); border-radius: 3px;';
+            kbToggle.addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleKeyboard();
+            });
+
+            const instGroup = document.createElement('div');
+            instGroup.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+
+            const instDown = document.createElement('span');
+            instDown.textContent = '◀';
+            instDown.style.cssText = 'cursor: pointer; opacity: 0.6; font-size: 9px;';
+
+            const instLabel = document.createElement('span');
+            instLabel.textContent = waveforms[0];
+            instLabel.style.cssText = 'min-width: 48px; text-align: center; font-size: 10px;';
+
+            const instUp = document.createElement('span');
+            instUp.textContent = '▶';
+            instUp.style.cssText = 'cursor: pointer; opacity: 0.6; font-size: 9px;';
+
+            instDown.addEventListener('click', (e) => {
+                e.stopPropagation();
+                instLabel.textContent = switchInstrument(-1);
+            });
+            instUp.addEventListener('click', (e) => {
+                e.stopPropagation();
+                instLabel.textContent = switchInstrument(1);
+            });
+
+            instGroup.appendChild(instDown);
+            instGroup.appendChild(instLabel);
+            instGroup.appendChild(instUp);
+
+            topBar.appendChild(octaveGroup);
+            topBar.appendChild(kbToggle);
+            topBar.appendChild(instGroup);
+            container.appendChild(topBar);
+
+            const keysContainer = document.createElement('div');
+            keysContainer.style.cssText = `
+                flex: 1; position: relative; display: flex;
+                padding: 2px 2px 4px 2px;
+            `;
+
+            const whiteNotes = [0, 2, 4, 5, 7, 9, 11, 12];
+            const blackNotes = [1, 3, null, 6, 8, 10, null];
+            const whiteKeyNames = ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'C'];
+
+            whiteNotes.forEach((note, i) => {
+                const key = document.createElement('div');
+                key.className = 'piano-key white-key';
+                key.dataset.note = note;
+                key.dataset.pitch = keyboardOctave * 12 + note;
+                key.style.cssText = `
+                    flex: 1; margin: 0 1px;
+                    background: linear-gradient(to bottom, #e8e8e8, #ffffff);
+                    border: 1px solid rgba(0, 0, 0, 0.3);
+                    border-radius: 0 0 3px 3px;
+                    cursor: pointer;
+                    position: relative; z-index: 1;
+                    transition: background 0.05s;
+                    display: flex; align-items: flex-end; justify-content: center;
+                    padding-bottom: 2px;
+                    font-size: 7px; color: rgba(0, 0, 0, 0.3);
+                `;
+                key.textContent = whiteKeyNames[i];
+
+                key.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    initKeyboard();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOn(pitch);
+                    key.classList.add('key-active');
+                });
+                key.addEventListener('mouseup', () => {
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+                key.addEventListener('mouseleave', () => {
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+                key.addEventListener('touchstart', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    initKeyboard();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOn(pitch);
+                    key.classList.add('key-active');
+                });
+                key.addEventListener('touchend', (e) => {
+                    e.preventDefault();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+
+                keysContainer.appendChild(key);
+            });
+
+            blackNotes.forEach((note, i) => {
+                if (note === null) return;
+                const key = document.createElement('div');
+                key.className = 'piano-key black-key';
+                key.dataset.note = note;
+                key.dataset.pitch = keyboardOctave * 12 + note;
+                const leftPct = ((i + 0.7) / whiteNotes.length) * 100;
+                key.style.cssText = `
+                    position: absolute;
+                    left: ${leftPct}%;
+                    width: ${(100 / whiteNotes.length) * 0.6}%;
+                    height: 58%;
+                    top: 2px;
+                    background: linear-gradient(to bottom, #222, #000);
+                    border: 1px solid rgba(0, 229, 255, 0.1);
+                    border-radius: 0 0 2px 2px;
+                    cursor: pointer;
+                    z-index: 2;
+                    transition: background 0.05s;
+                `;
+
+                key.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    initKeyboard();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOn(pitch);
+                    key.classList.add('key-active');
+                });
+                key.addEventListener('mouseup', () => {
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+                key.addEventListener('mouseleave', () => {
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+                key.addEventListener('touchstart', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    initKeyboard();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOn(pitch);
+                    key.classList.add('key-active');
+                });
+                key.addEventListener('touchend', (e) => {
+                    e.preventDefault();
+                    const pitch = parseInt(key.dataset.pitch);
+                    keyboardNoteOff(pitch);
+                    key.classList.remove('key-active');
+                });
+
+                keysContainer.appendChild(key);
+            });
+
+            container.appendChild(keysContainer);
+            visual.appendChild(container);
+            keyboardDisplayElement = container;
         }
 
         // Mini-membrane - shows actuator/collector positions as SVG dots
@@ -2101,6 +2646,33 @@
         }
 
         window.addEventListener('resize', handleResize);
+
+        // Expose controls and debug state for interactive dispatch and smoke verification
+        window.toggleFreeze = toggleFreeze;
+        window.toggleWireframe = toggleWireframe;
+        window.toggleMic = toggleMic;
+        window.cycleCoupling = cycleCoupling;
+        window.cyclePalette = cyclePalette;
+        window.exportHeightmap = exportHeightmap;
+        window.addActuator = addActuator;
+        window.addCollector = addCollector;
+        window.clearActuators = clearActuators;
+        window.clearCollectors = clearCollectors;
+        window.resetMembrane = resetMembrane;
+        window.keyboardNoteOn = keyboardNoteOn;
+        window.keyboardNoteOff = keyboardNoteOff;
+        window._braneDebug = {
+            scene,
+            camera,
+            renderer,
+            physics,
+            material,
+            getActuators: () => actuators,
+            getCollectors: () => collectors,
+            getCouplingMode: () => COUPLING_MODES[couplingModeIndex],
+            getPalette: () => PALETTES[paletteIndex],
+            setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); }
+        };
 
         // Initialize and start
         initializeArrays();
