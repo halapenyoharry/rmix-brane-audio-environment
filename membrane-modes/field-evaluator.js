@@ -32,6 +32,7 @@ export const VELOCITY_NOISE_FLOOR = 1.5e-4;
  * @typedef {object} DisplayGain
  * @property {(src: Float32Array, dst: Float32Array, signed: boolean, dtFrameSeconds: number) => number} normalize
  * @property {(mode: 'displacement' | 'velocity') => void} setMode
+ * @property {(brightness: 'loudness' | 'frame') => void} setBrightness
  * @property {() => void} reset
  */
 
@@ -723,7 +724,14 @@ export function downsampleBox(src, srcW, srcH, dst, dstW, dstH) {
  * Prevents 1-pixel actuator spikes from crushing contrast AND prevents sentence
  * pauses from amplifying near-zero background hiss.
  *
- * @param {{ noiseFloor?: number, mode?: 'displacement' | 'velocity', attackSeconds?: number, releaseSeconds?: number }} [options]
+ * Two brightness behaviours:
+ * - 'loudness' (default): the gain remembers the loudest recent moment and lets
+ *   go of it over ~10 s, so a quiet passage looks quiet, silence goes dark, and
+ *   beats flash against what came before. Brightness follows loudness.
+ * - 'frame': the gain catches up with each moment within ~0.35 s, so every
+ *   passage fills the screen whatever its loudness (the original behaviour).
+ *
+ * @param {{ noiseFloor?: number, mode?: 'displacement' | 'velocity', attackSeconds?: number, releaseSeconds?: number, loudnessReleaseSeconds?: number, brightness?: 'loudness' | 'frame' }} [options]
  * @returns {DisplayGain}
  */
 export function createDisplayGain(options = {}) {
@@ -736,10 +744,16 @@ export function createDisplayGain(options = {}) {
     typeof options.attackSeconds === 'number' && options.attackSeconds > 0
       ? options.attackSeconds
       : 0.035;
-  const releaseSeconds =
+  const frameReleaseSeconds =
     typeof options.releaseSeconds === 'number' && options.releaseSeconds > 0
       ? options.releaseSeconds
       : 0.35;
+  const loudnessReleaseSeconds =
+    typeof options.loudnessReleaseSeconds === 'number' && options.loudnessReleaseSeconds > 0
+      ? options.loudnessReleaseSeconds
+      : 10;
+  /** @type {'loudness' | 'frame'} */
+  let brightness = options.brightness === 'frame' ? 'frame' : 'loudness';
 
   const bins = new Int32Array(HISTOGRAM_BINS);
   let envelope = noiseFloor;
@@ -825,6 +839,7 @@ export function createDisplayGain(options = {}) {
       envelope = target;
       initialized = true;
     } else {
+      const releaseSeconds = brightness === 'loudness' ? loudnessReleaseSeconds : frameReleaseSeconds;
       const tau = target > envelope ? attackSeconds : releaseSeconds;
       const coeff = 1 - Math.exp(-dt / tau);
       envelope += coeff * (target - envelope);
@@ -848,9 +863,17 @@ export function createDisplayGain(options = {}) {
     return denom;
   }
 
+  /**
+   * @param {'loudness' | 'frame'} next
+   */
+  function setBrightness(next) {
+    brightness = next === 'frame' ? 'frame' : 'loudness';
+  }
+
   return {
     normalize,
     setMode,
+    setBrightness,
     reset,
   };
 }

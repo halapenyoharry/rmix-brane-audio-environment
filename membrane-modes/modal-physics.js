@@ -139,7 +139,7 @@ export function sanitizeModalParams(patch = {}, prev = {}) {
           ? 'low'
           : 'high';
 
-  const prevFps = typeof prev.targetFps === 'number' ? prev.targetFps : 45;
+  const prevFps = typeof prev.targetFps === 'number' ? prev.targetFps : 60;
   const targetFps = clampFinite(patch.targetFps, 15, 144, prevFps);
 
   return {

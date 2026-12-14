@@ -50,6 +50,7 @@ const workletModuleCache = new WeakMap();
  * @property {'spectral' | 'amber' | 'wireframe'} [colour]
  * @property {'high' | 'low'} [detail]
  * @property {number} [targetFps]
+ * @property {'loudness' | 'frame'} [brightness]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
  */
 
@@ -66,7 +67,20 @@ const workletModuleCache = new WeakMap();
  * @property {'spectral' | 'amber' | 'wireframe'} [colour]
  * @property {'high' | 'low'} [detail]
  * @property {number} [targetFps]
+ * @property {'loudness' | 'frame'} [brightness]
+ * @property {'auto' | 'worklet' | 'worker'} [engine]
  * @property {{ tiltDeg?: number, azimuthDeg?: number }} [tilt]
+ */
+
+/**
+ * @typedef {'starting' | 'worklet' | 'worker' | 'none'} MembraneEngineKind
+ */
+
+/**
+ * @typedef {object} MembraneEngine
+ * @property {'worklet' | 'worker'} kind
+ * @property {(message: any, transfer?: Transferable[]) => void} post
+ * @property {() => void} teardown
  */
 
 /**
@@ -84,6 +98,9 @@ const workletModuleCache = new WeakMap();
  * @property {number} modeCount
  * @property {boolean} isIdle
  * @property {boolean} ready
+ * @property {MembraneEngineKind} engine
+ * @property {'loudness' | 'frame'} brightness
+ * @property {number} framesDrawn
  */
 
 /**
@@ -192,7 +209,15 @@ export function createMembrane(options) {
   let disposed = false;
 
   /** @type {AudioWorkletNode | null} */
-  let workletNode = null;
+  /** @type {MembraneEngine | null} */
+  let engine = null;
+  /** @type {MembraneEngineKind} */
+  let engineKind = 'starting';
+  /** @type {'auto' | 'worklet' | 'worker'} */
+  const enginePreference =
+    options.engine === 'worklet' || options.engine === 'worker' ? options.engine : 'auto';
+  /** @type {'loudness' | 'frame'} */
+  let brightness = options.brightness === 'frame' ? 'frame' : 'loudness';
   /** @type {HTMLCanvasElement | null} */
   let currentFullCanvas = null;
   /** @type {HTMLCanvasElement | null} */
@@ -236,8 +261,8 @@ export function createMembrane(options) {
   }
 
   const initialAgcMode = display === 'energy' ? 'velocity' : 'displacement';
-  const agcFull = createDisplayGain({ mode: initialAgcMode });
-  const agcThumb = createDisplayGain({ mode: initialAgcMode });
+  const agcFull = createDisplayGain({ mode: initialAgcMode, brightness });
+  const agcThumb = createDisplayGain({ mode: initialAgcMode, brightness });
 
   const normFull = new Float32Array(FULL_WIDTH * FULL_HEIGHT);
   const rawThumb = new Float32Array(THUMB_WIDTH * THUMB_HEIGHT);
@@ -250,6 +275,7 @@ export function createMembrane(options) {
   let weightsDirty = false;
   let viewOnlyDirty = true;
   let rafId = 0;
+  let framesDrawn = 0;
   let lastRenderTimeMs = 0;
 
   const tiltController = createTiltController({
@@ -289,16 +315,13 @@ export function createMembrane(options) {
   }
 
   function recycleLatestBuffers() {
-    if (latestWeightsRe && latestWeightsIm && workletNode) {
+    if (latestWeightsRe && latestWeightsIm && engine) {
       const reBuf = latestWeightsRe.buffer;
       const imBuf = latestWeightsIm.buffer;
       latestWeightsRe = null;
       latestWeightsIm = null;
       try {
-        workletNode.port.postMessage(
-          { type: 'recycle', reBuffer: reBuf, imBuffer: imBuf },
-          [reBuf, imBuf],
-        );
+        engine.post({ type: 'recycle', reBuffer: reBuf, imBuffer: imBuf }, [reBuf, imBuf]);
       } catch {
         // Ignore postMessage errors during teardown
       }
@@ -375,6 +398,7 @@ export function createMembrane(options) {
       recycleLatestBuffers();
       weightsDirty = false;
       viewOnlyDirty = false;
+      framesDrawn++;
     } else if (viewOnlyDirty) {
       if (webglView) {
         // Re-render existing GPU R32F texture (or initial zero field) at zero matrix cost
@@ -407,9 +431,78 @@ export function createMembrane(options) {
     }
   }
 
-  // Asynchronously load worklet module and wire node without mutating narration output
-  ensureWorkletLoaded(audioContext)
-    .then(() => {
+  /**
+   * Handle a message from either engine (AudioWorklet port or phone-path Worker).
+   *
+   * @param {any} data
+   */
+  function handleEngineMessage(data) {
+    if (disposed) return;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'frame') {
+      // If an unrendered frame was still waiting, recycle it first so pool never leaks
+      recycleLatestBuffers();
+
+      ensureEvaluatorDimensions(data.maxM, data.maxN);
+      modeCount = data.modeCount;
+      isIdle = Boolean(data.isIdle);
+      latestWeightsRe = data.weightsRe;
+      latestWeightsIm = data.weightsIm;
+
+      if (!webglView && !thumbnailView) {
+        recycleLatestBuffers();
+        return;
+      }
+      weightsDirty = true;
+      scheduleRender();
+      return;
+    }
+
+    if (data.type === 'idle') {
+      recycleLatestBuffers();
+      weightsDirty = false;
+      viewOnlyDirty = false;
+      if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      modeCount = data.modeCount ?? modeCount;
+      isIdle = true;
+      evFull?.reset();
+      evMid?.reset();
+      agcFull.reset();
+      agcThumb.reset();
+      normFull.fill(0);
+      normThumb.fill(0);
+      if (webglView) {
+        const ts = tiltController.getState();
+        webglView.render(normFull, {
+          scheme: colour,
+          signed: display === 'snapshot',
+          tiltDeg: ts.tiltDeg,
+          azimuthDeg: ts.azimuthDeg,
+        });
+      }
+      if (thumbnailView) {
+        thumbnailView.render(normThumb, colour, display === 'snapshot');
+      }
+      return;
+    }
+
+    if (data.type === 'configured') {
+      ensureEvaluatorDimensions(data.maxM, data.maxN);
+      modeCount = data.modeCount;
+    }
+  }
+
+  /**
+   * Run the physics in an AudioWorklet (secure pages: https or localhost).
+   *
+   * @returns {Promise<void>}
+   */
+  function startWorkletEngine() {
+    return ensureWorkletLoaded(audioContext).then(() => {
       if (disposed) return;
       const WorkletCtor = globalThis.AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -433,76 +526,156 @@ export function createMembrane(options) {
       });
 
       node.port.onmessage = (ev) => {
-        if (disposed) return;
-        const data = ev.data;
-        if (!data || typeof data !== 'object') return;
-
-        if (data.type === 'frame') {
-          // If an unrendered frame was still waiting, recycle it first so pool never leaks
-          recycleLatestBuffers();
-
-          ensureEvaluatorDimensions(data.maxM, data.maxN);
-          modeCount = data.modeCount;
-          isIdle = Boolean(data.isIdle);
-          latestWeightsRe = data.weightsRe;
-          latestWeightsIm = data.weightsIm;
-
-          if (!webglView && !thumbnailView) {
-            recycleLatestBuffers();
-            return;
-          }
-          weightsDirty = true;
-          scheduleRender();
-          return;
-        }
-
-        if (data.type === 'idle') {
-          recycleLatestBuffers();
-          weightsDirty = false;
-          viewOnlyDirty = false;
-          if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-          }
-          modeCount = data.modeCount ?? modeCount;
-          isIdle = true;
-          evFull?.reset();
-          evMid?.reset();
-          agcFull.reset();
-          agcThumb.reset();
-          normFull.fill(0);
-          normThumb.fill(0);
-          if (webglView) {
-            const ts = tiltController.getState();
-            webglView.render(normFull, {
-              scheme: colour,
-              signed: display === 'snapshot',
-              tiltDeg: ts.tiltDeg,
-              azimuthDeg: ts.azimuthDeg,
-            });
-          }
-          if (thumbnailView) {
-            thumbnailView.render(normThumb, colour, display === 'snapshot');
-          }
-          return;
-        }
-
-        if (data.type === 'configured') {
-          ensureEvaluatorDimensions(data.maxM, data.maxN);
-          modeCount = data.modeCount;
-        }
+        handleEngineMessage(ev.data);
       };
 
       // Tap source in parallel; connect silent zero output to destination so graph pulls process()
       sourceNode.connect(node);
       node.connect(audioContext.destination);
 
-      workletNode = node;
+      engine = {
+        kind: 'worklet',
+        post(message, transfer) {
+          if (transfer && transfer.length > 0) {
+            node.port.postMessage(message, transfer);
+          } else {
+            node.port.postMessage(message);
+          }
+        },
+        teardown() {
+          try {
+            // CRITICAL: disconnect ONLY the worklet node so sourceNode -> destination stays intact!
+            sourceNode.disconnect(node);
+          } catch {
+            // Ignore if already disconnected
+          }
+          try {
+            node.disconnect();
+          } catch {
+            // Ignore
+          }
+          node.port.onmessage = null;
+          try {
+            node.port.close();
+          } catch {
+            // Ignore
+          }
+        },
+      };
+      engineKind = 'worklet';
       ready = true;
-    })
-    .catch(() => {
-      // Aborted or unsupported environment; leave narration untouched
     });
+  }
+
+  /**
+   * Phone path: when the page is not secure (a phone opening the Mac's LAN
+   * address over http), browsers withhold AudioWorklet. A ScriptProcessorNode
+   * copies raw samples to a module Worker that runs the same physics core, so
+   * the main thread only copies 512 samples about 94 times a second.
+   *
+   * @returns {boolean} whether the Worker engine started
+   */
+  function startWorkerEngine() {
+    if (disposed) return false;
+    const WorkerCtor = globalThis.Worker;
+    const ctx = /** @type {AudioContext} */ (audioContext);
+    if (typeof WorkerCtor !== 'function' || typeof ctx.createScriptProcessor !== 'function') {
+      return false;
+    }
+
+    /** @type {Worker} */
+    let worker;
+    /** @type {ScriptProcessorNode} */
+    let tap;
+    try {
+      worker = new WorkerCtor(new URL('./membrane-worker.js', import.meta.url), { type: 'module' });
+      tap = ctx.createScriptProcessor(512, 1, 1);
+    } catch {
+      return false;
+    }
+
+    worker.onmessage = (ev) => {
+      handleEngineMessage(ev.data);
+    };
+    worker.postMessage({
+      type: 'init',
+      options: {
+        sampleRate: ctx.sampleRate,
+        fundamentalHz: params.fundamentalHz,
+        maxHz: params.maxHz,
+        ringSeconds: params.ringSeconds,
+        damping: params.damping,
+        actuator: params.actuator,
+        display,
+        detail: params.detail,
+        targetFps: params.targetFps,
+      },
+    });
+
+    tap.onaudioprocess = (ev) => {
+      ev.outputBuffer.getChannelData(0).fill(0);
+      const samples = new Float32Array(ev.inputBuffer.getChannelData(0));
+      worker.postMessage({ type: 'audio', samples }, [samples.buffer]);
+    };
+
+    // Tap source in parallel; the tap outputs silence but must reach destination to be pulled
+    sourceNode.connect(tap);
+    tap.connect(ctx.destination);
+
+    engine = {
+      kind: 'worker',
+      post(message, transfer) {
+        worker.postMessage(message, transfer ?? []);
+      },
+      teardown() {
+        tap.onaudioprocess = null;
+        try {
+          // CRITICAL: disconnect ONLY the tap so sourceNode -> destination stays intact!
+          sourceNode.disconnect(tap);
+        } catch {
+          // Ignore if already disconnected
+        }
+        try {
+          tap.disconnect();
+        } catch {
+          // Ignore
+        }
+        worker.onmessage = null;
+        worker.terminate();
+      },
+    };
+    engineKind = 'worker';
+    ready = true;
+    return true;
+  }
+
+  /**
+   * @returns {boolean}
+   */
+  function hasAudioWorklet() {
+    try {
+      return Boolean(
+        /** @type {any} */ (audioContext).audioWorklet &&
+          typeof (/** @type {any} */ (audioContext).audioWorklet.addModule) === 'function',
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  // Start the physics engine without mutating narration output: AudioWorklet where the
+  // page is secure, the phone-path Worker where it is not (or when forced for comparison).
+  if (enginePreference !== 'worker' && hasAudioWorklet()) {
+    startWorkletEngine().catch(() => {
+      if (disposed) return;
+      if (enginePreference === 'auto' && startWorkerEngine()) return;
+      engineKind = 'none';
+    });
+  } else if (enginePreference !== 'worklet' && startWorkerEngine()) {
+    // Worker engine running
+  } else {
+    engineKind = 'none';
+  }
 
   /**
    * @param {HTMLCanvasElement | null} canvas
@@ -602,6 +775,12 @@ export function createMembrane(options) {
         viewOnlyDirty = true;
       }
     }
+    if ((patch.brightness === 'loudness' || patch.brightness === 'frame') && patch.brightness !== brightness) {
+      brightness = patch.brightness;
+      agcFull.setBrightness(brightness);
+      agcThumb.setBrightness(brightness);
+      viewOnlyDirty = true;
+    }
     if (patch.colour === 'spectral' || patch.colour === 'amber' || patch.colour === 'wireframe') {
       if (patch.colour !== colour) {
         colour = patch.colour;
@@ -620,8 +799,8 @@ export function createMembrane(options) {
         detail: params.detail,
       });
       modeCount = cat.count;
-      if (workletNode) {
-        workletNode.port.postMessage({
+      if (engine) {
+        engine.post({
           type: 'configure',
           patch: {
             fundamentalHz: params.fundamentalHz,
@@ -661,6 +840,9 @@ export function createMembrane(options) {
       modeCount,
       isIdle,
       ready,
+      engine: engineKind,
+      brightness,
+      framesDrawn,
     };
   }
 
@@ -693,25 +875,9 @@ export function createMembrane(options) {
     latestWeightsRe = null;
     latestWeightsIm = null;
 
-    if (workletNode) {
-      try {
-        // CRITICAL: disconnect ONLY workletNode so sourceNode -> destination stays intact!
-        sourceNode.disconnect(workletNode);
-      } catch {
-        // Ignore if already disconnected
-      }
-      try {
-        workletNode.disconnect();
-      } catch {
-        // Ignore
-      }
-      workletNode.port.onmessage = null;
-      try {
-        workletNode.port.close();
-      } catch {
-        // Ignore
-      }
-      workletNode = null;
+    if (engine) {
+      engine.teardown();
+      engine = null;
     }
     ready = false;
   }

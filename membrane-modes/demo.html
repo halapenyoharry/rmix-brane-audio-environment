@@ -327,6 +327,16 @@
         </div>
 
         <div class="control-row">
+          <span class="row-label">Brightness</span>
+          <button type="button" data-brightness="loudness" aria-pressed="true">
+            Follows loudness
+          </button>
+          <button type="button" data-brightness="frame" aria-pressed="false">
+            Fills each frame
+          </button>
+        </div>
+
+        <div class="control-row">
           <span class="row-label">Actuator</span>
           <button type="button" data-act="0.38,0.42" aria-pressed="true">
             Off-centre (0.38, 0.42)
@@ -385,9 +395,11 @@
           audioContext = new Ctx();
         }
         if (!membrane) {
+          const engineParam = new URLSearchParams(location.search).get('engine');
           membrane = createMembrane({
             audioContext,
             source: audioEl,
+            engine: engineParam === 'worker' || engineParam === 'worklet' ? engineParam : 'auto',
           });
           membrane.attachFull(fullCanvas);
           membrane.attachThumbnail(thumbCanvas);
@@ -537,6 +549,10 @@
         ensureMembrane().set({ detail: /** @type {any} */ (val) });
       });
 
+      bindRadioGroup('data-brightness', (val) => {
+        ensureMembrane().set({ brightness: val === 'frame' ? 'frame' : 'loudness' });
+      });
+
       bindRadioGroup('data-act', (val) => {
         const [x, y] = val.split(',').map(Number);
         ensureMembrane().set({ actuator: { x, y } });
@@ -575,15 +591,32 @@
       // Initialize passive rest render on load (AudioContext resumes on user gesture / play)
       ensureMembrane();
 
+      const ENGINE_LABELS = {
+        starting: 'engine starting',
+        worklet: 'audio worklet',
+        worker: 'phone path (worker)',
+        none: 'no audio engine',
+      };
+      /** @type {{ t: number, frames: number }[]} */
+      const frameSamples = [];
+
       setInterval(() => {
         if (!membrane) return;
         const st = membrane.getState();
         const tilt = Math.round(st.tiltDeg);
         const az = Math.round(((st.azimuthDeg % 360) + 360) % 360);
+        const now = performance.now();
+        frameSamples.push({ t: now, frames: st.framesDrawn });
+        while (frameSamples.length > 1 && now - frameSamples[0].t > 1000) frameSamples.shift();
+        const first = frameSamples[0];
+        const fps =
+          frameSamples.length > 1 && now > first.t
+            ? Math.round(((st.framesDrawn - first.frames) * 1000) / (now - first.t))
+            : 0;
         tiltReadout.textContent = `tilt ${tilt}° · az ${az}°`;
         statusLine.textContent = `${st.modeCount.toLocaleString()} modes · ${
           tilt === 0 ? 'flat 0°' : `3D ${tilt}°`
-        } · ${st.isIdle ? 'idle' : 'active'}`;
+        } · ${st.isIdle ? 'idle' : `active · ${fps} fps`} · ${ENGINE_LABELS[st.engine]}`;
       }, 120);
 
       // Expose deterministic hook for headless smoke & performance check
