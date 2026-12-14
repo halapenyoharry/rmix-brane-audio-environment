@@ -280,7 +280,7 @@
           <span class="row-label">Audio</span>
           <button type="button" data-loop="../demo-loops/bass.wav">Bass loop</button>
           <button type="button" data-loop="../demo-loops/drums.wav">Drums loop</button>
-          <button type="button" data-loop="../demo-loops/kick.wav">Kick loop</button>
+          <button type="button" data-loop="../demo-loops/kick.wav" data-start="27.4">Kick loop</button>
           <button type="button" data-vowel="cycle">Vowels /i-e-a-o-u/</button>
           <button type="button" data-vowel="i">/i/</button>
           <button type="button" data-vowel="e">/e/</button>
@@ -484,11 +484,34 @@
           .forEach((b) => b.classList.remove('active'));
       }
 
-      async function playUrl(url) {
+      // Seconds of leading silence to skip when a loop file starts quiet (kick.wav opens with 27.4 s of silence)
+      let loopStartSeconds = 0;
+      audioEl.addEventListener('ended', () => {
+        if (loopStartSeconds > 0) {
+          audioEl.currentTime = loopStartSeconds;
+          audioEl.play().catch(() => {});
+        }
+      });
+
+      /**
+       * @param {string} url
+       * @param {number} [startSeconds]
+       */
+      async function playUrl(url, startSeconds = 0) {
         ensureMembrane();
+        loopStartSeconds = startSeconds > 0 ? startSeconds : 0;
         audioEl.src = url;
-        audioEl.loop = true;
-        await audioEl.play();
+        audioEl.loop = loopStartSeconds === 0;
+        // play() first so iOS keeps the tap's permission to start audio, then seek past the silence
+        const playing = audioEl.play();
+        if (loopStartSeconds > 0) {
+          const seek = () => {
+            audioEl.currentTime = loopStartSeconds;
+          };
+          if (audioEl.readyState >= 1) seek();
+          else audioEl.addEventListener('loadedmetadata', seek, { once: true });
+        }
+        await playing;
       }
 
       document.querySelectorAll('[data-loop]').forEach((btn) => {
@@ -496,7 +519,8 @@
           clearActiveSourceButtons();
           btn.classList.add('active');
           const url = btn.getAttribute('data-loop');
-          if (url) await playUrl(url);
+          const start = Number(btn.getAttribute('data-start')) || 0;
+          if (url) await playUrl(url, start);
         });
       });
 

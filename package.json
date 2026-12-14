@@ -5,7 +5,8 @@
   "main": "jack-websocket-bridge.js",
   "scripts": {
     "bridge": "node jack-websocket-bridge.js",
-    "test": "node --test test/membrane-physics.test.mjs membrane-modes/tests/*.test.js"
+    "test": "node --test test/membrane-physics.test.mjs test/dev-server.test.mjs membrane-modes/tests/*.test.js",
+    "dev": "node tools/dev-server.mjs --host 0.0.0.0 --port 48001"
   },
   "keywords": [
     "audio",
