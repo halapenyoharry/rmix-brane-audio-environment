@@ -1,39 +1,76 @@
 /**
  * Membrane Physics Core Module
- * Extracted from harold-membrane-physics-3d.html
- * 
- * Pure membrane physics simulation without UI dependencies
+ *
+ * Pure 2D damped wave equation simulation on a square grid with isotropic
+ * 9-point Laplacian, freeze support, and 2D curved sphere-surface coupling.
  */
 
 class MembranePhysics {
     constructor(options = {}) {
         // Membrane parameters
         this.gridSize = options.gridSize || 100;
-        this.membraneSize = options.membraneSize || 100;
+        this.membraneSize = options.membraneSize || 200;
         this.waveSpeed = options.waveSpeed || 0.3;
-        this.damping = options.damping || 0.00265; // Spacetime impedance
+        this.damping = options.damping || 0.00265;
         this.boundaryType = options.boundaryType || 'fixed'; // 'fixed', 'free', 'infinite'
         this.boundaryShape = options.boundaryShape || 'square'; // 'square', 'circle'
         this.boundaryStiffness = options.boundaryStiffness || 1.0; // 0=free, 1=fixed
         this.boundaryAbsorption = options.boundaryAbsorption || 0.0; // 0=reflect, 1=absorb
-        
-        // Physics arrays
+        this.frozen = false;
+
+        // Pre-allocated typed-array rows (never reallocated inside updatePhysics)
         this.heights = [];
+        this._nextHeights = [];
         this.velocities = [];
-        
-        // Initialize arrays
+        this.driven = [];
+
         this.initializeArrays();
     }
-    
+
     initializeArrays() {
-        this.heights = new Array(this.gridSize + 1);
-        this.velocities = new Array(this.gridSize + 1);
-        for (let i = 0; i <= this.gridSize; i++) {
-            this.heights[i] = new Array(this.gridSize + 1).fill(0);
-            this.velocities[i] = new Array(this.gridSize + 1).fill(0);
+        const stride = this.gridSize + 1;
+        this.heights = new Array(stride);
+        this._nextHeights = new Array(stride);
+        this.velocities = new Array(stride);
+        this.driven = new Array(stride);
+        for (let i = 0; i < stride; i++) {
+            this.heights[i] = new Float64Array(stride);
+            this._nextHeights[i] = new Float64Array(stride);
+            this.velocities[i] = new Float64Array(stride);
+            this.driven[i] = new Uint8Array(stride);
         }
     }
-    
+
+    setFrozen(frozen) {
+        this.frozen = Boolean(frozen);
+    }
+
+    clearDriven() {
+        for (let i = 0; i <= this.gridSize; i++) {
+            this.driven[i].fill(0);
+        }
+    }
+
+    /**
+     * Allocate or return a reusable 2D viscoelastic glue layer buffer.
+     * @param {number} maxFootprintSide - Odd side length (2 * ceil(r) + 1)
+     */
+    static createGlueState(maxFootprintSide) {
+        const side = Math.max(3, maxFootprintSide | 0);
+        const cells = side * side;
+        return {
+            side,
+            exists: new Uint8Array(cells),
+            topHeights: new Float64Array(cells),
+            bottomHeights: new Float64Array(cells),
+            bottomVelocities: new Float64Array(cells),
+            restThickness: 0.05,
+            stiffness: 0.28,
+            damping: 0.45,
+            tearThreshold: 0.6
+        };
+    }
+
     /**
      * Strike the membrane at a specific position
      * @param {number} x - X position (-membraneSize/2 to +membraneSize/2)
@@ -42,17 +79,15 @@ class MembranePhysics {
      * @param {number} radius - Impact radius in grid cells
      */
     strikeMembrane(x, y, force = 2.0, radius = 6) {
-        // Convert world coordinates to grid coordinates
         const gridX = Math.round((x / this.membraneSize + 0.5) * this.gridSize);
         const gridY = Math.round((y / this.membraneSize + 0.5) * this.gridSize);
-        
-        // Apply Gaussian-distributed force
+
         for (let i = -radius; i <= radius; i++) {
             for (let j = -radius; j <= radius; j++) {
                 const gi = gridX + i;
                 const gj = gridY + j;
-                
-                if (gi >= 0 && gi <= this.gridSize && gj >= 0 && gj <= this.gridSize) {
+
+                if (gi > 0 && gi < this.gridSize && gj > 0 && gj < this.gridSize) {
                     const dist2 = i * i + j * j;
                     const gaussian = Math.exp(-dist2 / (radius * radius * 0.5));
                     this.velocities[gi][gj] += force * gaussian * 0.1;
@@ -60,99 +95,284 @@ class MembranePhysics {
             }
         }
     }
-    
+
     /**
-     * Apply continuous force at a position (for actuators)
-     * @param {number} x - X position
-     * @param {number} y - Y position  
-     * @param {number} force - Force magnitude
+     * Apply continuous force at a position (for legacy callers)
      */
     applyForce(x, y, force) {
         const gridX = Math.round((x / this.membraneSize + 0.5) * this.gridSize);
         const gridY = Math.round((y / this.membraneSize + 0.5) * this.gridSize);
-        
-        if (gridX >= 0 && gridX <= this.gridSize && 
-            gridY >= 0 && gridY <= this.gridSize) {
+
+        if (gridX > 0 && gridX < this.gridSize &&
+            gridY > 0 && gridY < this.gridSize) {
             this.velocities[gridX][gridY] += force * 0.1;
         }
     }
-    
+
     /**
-     * Update physics simulation by one timestep
-     * Implements the wave equation: ∂²u/∂t² = c²∇²u - γ∂u/∂t
+     * Couple a 3D sphere actuator's curved bottom surface to the 2D grid.
+     * Supports four modes:
+     *   - 'bonded': kinematic spherical-cap Dirichlet boundary (zero arch gap)
+     *   - 'glue': physical viscoelastic matter layer (compliant, tearable, rebonds)
+     *   - 'mallet': one-way sphere collision (strikes down, separates on lift)
+     *   - 'force': soft contactless Gaussian velocity field
      */
-    updatePhysics() {
-        const newHeights = new Array(this.gridSize + 1).fill(0)
-            .map(() => new Array(this.gridSize + 1).fill(0));
-        
-        // Apply wave equation with finite differences
-        for (let i = 1; i < this.gridSize; i++) {
-            for (let j = 1; j < this.gridSize; j++) {
-                // Calculate Laplacian (∇²u)
-                const laplacian = (
-                    this.heights[i + 1][j] + this.heights[i - 1][j] +
-                    this.heights[i][j + 1] + this.heights[i][j - 1] -
-                    4 * this.heights[i][j]
-                );
-                
-                // Update velocity: v += c²∇²u
-                this.velocities[i][j] += this.waveSpeed * this.waveSpeed * laplacian;
-                
-                // Apply damping: v *= (1 - γ)
-                this.velocities[i][j] *= (1 - this.damping);
-                
-                // Update height: u += v
-                newHeights[i][j] = this.heights[i][j] + this.velocities[i][j];
+    applySphereCoupling({
+        gridX,
+        gridY,
+        radiusCells,
+        displacement,
+        velocity = 0,
+        mode = 'bonded',
+        waveHeight = 20.0,
+        glueState = null
+    }) {
+        const r = Math.max(1.5, radiusCells);
+        const r2 = r * r;
+        const rCeil = Math.ceil(r);
+        const iBase = Math.round(gridX);
+        const jBase = Math.round(gridY);
+        const n = this.gridSize;
+        const h = this.heights;
+        const v = this.velocities;
+        const driven = this.driven;
+
+        if (mode === 'glue') {
+            const side = 2 * rCeil + 1;
+            let gs = glueState;
+            if (!gs || gs.side !== side) {
+                const fresh = MembranePhysics.createGlueState(side);
+                if (gs && typeof gs === 'object') {
+                    Object.assign(gs, fresh);
+                } else {
+                    gs = fresh;
+                }
+            }
+
+            for (let di = -rCeil; di <= rCeil; di++) {
+                const gi = iBase + di;
+                const li = di + rCeil;
+                for (let dj = -rCeil; dj <= rCeil; dj++) {
+                    const gj = jBase + dj;
+                    const lj = dj + rCeil;
+                    const k = li * side + lj;
+
+                    if (gi <= 0 || gi >= n || gj <= 0 || gj >= n) {
+                        gs.exists[k] = 0;
+                        gs.bottomVelocities[k] = 0;
+                        continue;
+                    }
+
+                    const dx = gi - gridX;
+                    const dy = gj - gridY;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 >= r2) {
+                        gs.exists[k] = 0;
+                        gs.bottomVelocities[k] = 0;
+                        continue;
+                    }
+
+                    const profile = Math.sqrt(r2 - d2) / r;
+                    const targetSurface = displacement * profile;
+                    const ballTopRef = targetSurface + gs.restThickness;
+                    const memH = h[gi][gj];
+
+                    if (!gs.exists[k] && Math.abs(targetSurface - memH) <= gs.restThickness * 2.0) {
+                        gs.exists[k] = 1;
+                        gs.topHeights[k] = ballTopRef;
+                        gs.bottomHeights[k] = targetSurface;
+                        gs.bottomVelocities[k] = 0;
+                    }
+
+                    if (!gs.exists[k]) continue;
+
+                    gs.topHeights[k] = ballTopRef;
+                    const strain = (gs.topHeights[k] - gs.bottomHeights[k]) - gs.restThickness;
+
+                    if (Math.abs(strain) > gs.tearThreshold) {
+                        gs.exists[k] = 0;
+                        gs.bottomVelocities[k] = 0;
+                        continue;
+                    }
+
+                    const internalForce = gs.stiffness * strain - gs.damping * gs.bottomVelocities[k];
+                    gs.bottomVelocities[k] += internalForce;
+                    gs.bottomHeights[k] += gs.bottomVelocities[k];
+
+                    v[gi][gj] += (gs.bottomHeights[k] - memH) * gs.stiffness;
+                }
+            }
+            return gs;
+        }
+
+        if (mode === 'force') {
+            const cutR = Math.ceil(r * 1.5);
+            const cutR2 = r2 * 2.25;
+            const invDenom = 1.0 / (0.5 * r2);
+            for (let di = -cutR; di <= cutR; di++) {
+                const gi = iBase + di;
+                if (gi <= 0 || gi >= n) continue;
+                for (let dj = -cutR; dj <= cutR; dj++) {
+                    const gj = jBase + dj;
+                    if (gj <= 0 || gj >= n) continue;
+                    const dx = gi - gridX;
+                    const dy = gj - gridY;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 > cutR2) continue;
+                    const g = Math.exp(-d2 * invDenom);
+                    v[gi][gj] += displacement * g * 0.12;
+                }
+            }
+            return glueState;
+        }
+
+        if (mode === 'mallet') {
+            const cellWorld = (this.membraneSize || 200) / n;
+            const worldR = r * cellWorld;
+            const worldR2 = worldR * worldR;
+            const centerYWorld = worldR + displacement * waveHeight;
+
+            for (let di = -rCeil; di <= rCeil; di++) {
+                const gi = iBase + di;
+                if (gi <= 0 || gi >= n) continue;
+                for (let dj = -rCeil; dj <= rCeil; dj++) {
+                    const gj = jBase + dj;
+                    if (gj <= 0 || gj >= n) continue;
+                    const dx = gi - gridX;
+                    const dy = gj - gridY;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 >= r2) continue;
+
+                    const dWorld2 = d2 * cellWorld * cellWorld;
+                    const surfaceYWorld = centerYWorld - Math.sqrt(Math.max(0, worldR2 - dWorld2));
+                    const surfaceH = surfaceYWorld / waveHeight;
+
+                    if (h[gi][gj] > surfaceH) {
+                        h[gi][gj] = surfaceH;
+                        if (v[gi][gj] > velocity) {
+                            v[gi][gj] = velocity;
+                        }
+                    }
+                }
+            }
+            return glueState;
+        }
+
+        // Default: 'bonded' (kinematic spherical-cap Dirichlet boundary)
+        for (let di = -rCeil; di <= rCeil; di++) {
+            const gi = iBase + di;
+            if (gi <= 0 || gi >= n) continue;
+            for (let dj = -rCeil; dj <= rCeil; dj++) {
+                const gj = jBase + dj;
+                if (gj <= 0 || gj >= n) continue;
+                const dx = gi - gridX;
+                const dy = gj - gridY;
+                const d2 = dx * dx + dy * dy;
+                if (d2 >= r2) continue;
+
+                const profile = Math.sqrt(r2 - d2) / r;
+                if (driven[gi][gj]) {
+                    h[gi][gj] += displacement * profile;
+                    v[gi][gj] += velocity * profile;
+                } else {
+                    driven[gi][gj] = 1;
+                    h[gi][gj] = displacement * profile;
+                    v[gi][gj] = velocity * profile;
+                }
             }
         }
-        
-        // Apply boundary conditions
-        this.applyBoundaryConditions(newHeights);
-        
-        this.heights = newHeights;
+        return glueState;
     }
-    
+
     /**
-     * Apply boundary conditions based on type and shape
+     * Update physics simulation by one timestep.
+     * Implements the 2D damped wave equation with an isotropic 9-point Laplacian:
+     *   ∂²u/∂t² = c²∇²u - γ∂u/∂t
+     */
+    updatePhysics() {
+        if (this.frozen) {
+            return;
+        }
+
+        const n = this.gridSize;
+        const h = this.heights;
+        const nextH = this._nextHeights;
+        const v = this.velocities;
+        const driven = this.driven;
+        const c2 = this.waveSpeed * this.waveSpeed;
+        const keep = 1 - this.damping;
+
+        for (let i = 1; i < n; i++) {
+            const hPrev = h[i - 1];
+            const hCurr = h[i];
+            const hNext = h[i + 1];
+            const vCurr = v[i];
+            const dCurr = driven[i];
+            const outCurr = nextH[i];
+
+            for (let j = 1; j < n; j++) {
+                if (dCurr[j]) {
+                    outCurr[j] = hCurr[j];
+                    continue;
+                }
+
+                const laplacian = (
+                    4 * (hPrev[j] + hNext[j] + hCurr[j - 1] + hCurr[j + 1]) +
+                    (hPrev[j - 1] + hPrev[j + 1] + hNext[j - 1] + hNext[j + 1]) -
+                    20 * hCurr[j]
+                ) / 6;
+
+                const vij = (vCurr[j] + c2 * laplacian) * keep;
+                vCurr[j] = vij;
+                outCurr[j] = hCurr[j] + vij;
+            }
+        }
+
+        this.applyBoundaryConditions(nextH);
+
+        this._nextHeights = h;
+        this.heights = nextH;
+    }
+
+    /**
+     * Apply boundary conditions based on type and shape, leaving driven cells untouched.
      */
     applyBoundaryConditions(newHeights) {
+        const n = this.gridSize;
+        const driven = this.driven;
+        const v = this.velocities;
+
         if (this.boundaryType === 'infinite') {
-            // Absorbing boundary - gradually absorb energy at edges
             const absorbWidth = 2;
-            
-            for (let i = 0; i <= this.gridSize; i++) {
-                for (let j = 0; j <= this.gridSize; j++) {
-                    let dampingFactor = 1.0;
-                    
-                    // Calculate distance from nearest edge
-                    const distFromLeft = i;
-                    const distFromRight = this.gridSize - i;
-                    const distFromTop = j;
-                    const distFromBottom = this.gridSize - j;
-                    const minDist = Math.min(distFromLeft, distFromRight, distFromTop, distFromBottom);
-                    
-                    // Apply absorption in boundary layer
+            for (let k = 0; k <= n; k++) {
+                if (!driven[0][k]) newHeights[0][k] = 0;
+                if (!driven[n][k]) newHeights[n][k] = 0;
+                if (!driven[k][0]) newHeights[k][0] = 0;
+                if (!driven[k][n]) newHeights[k][n] = 0;
+            }
+            for (let i = 1; i < n; i++) {
+                for (let j = 1; j < n; j++) {
+                    if (driven[i][j]) continue;
+                    const minDist = Math.min(i, n - i, j, n - j);
                     if (minDist < absorbWidth) {
-                        dampingFactor = 0.1 + 0.9 * (minDist / absorbWidth);
+                        v[i][j] *= 0.1 + 0.9 * (minDist / absorbWidth);
                     }
-                    
-                    this.velocities[i][j] *= dampingFactor;
                 }
             }
         } else if (this.boundaryShape === 'circle') {
-            // Circular boundary
-            const centerX = this.gridSize / 2;
-            const centerY = this.gridSize / 2;
-            const radius = this.gridSize / 2;
-            
-            for (let i = 0; i <= this.gridSize; i++) {
-                for (let j = 0; j <= this.gridSize; j++) {
-                    const dist = Math.sqrt((i - centerX) ** 2 + (j - centerY) ** 2);
+            const centerX = n / 2;
+            const centerY = n / 2;
+            const radius = n / 2;
+
+            for (let i = 0; i <= n; i++) {
+                for (let j = 0; j <= n; j++) {
+                    if (driven[i][j]) continue;
+                    const dist = Math.hypot(i - centerX, j - centerY);
                     if (dist > radius - 10) {
                         const fade = Math.max(0, (radius - dist) / 10);
                         if (this.boundaryType === 'fixed') {
                             newHeights[i][j] *= fade;
-                            this.velocities[i][j] *= fade;
+                            v[i][j] *= fade;
                         } else if (this.boundaryType === 'free') {
                             newHeights[i][j] *= fade;
                         }
@@ -160,38 +380,36 @@ class MembranePhysics {
                 }
             }
         } else {
-            // Square boundary
             if (this.boundaryType === 'fixed') {
-                // Fixed boundary (Dirichlet): u = 0 at edges
-                for (let i = 0; i <= this.gridSize; i++) {
-                    newHeights[0][i] = 0;
-                    newHeights[this.gridSize][i] = 0;
-                    newHeights[i][0] = 0;
-                    newHeights[i][this.gridSize] = 0;
+                for (let i = 0; i <= n; i++) {
+                    if (!driven[0][i]) newHeights[0][i] = 0;
+                    if (!driven[n][i]) newHeights[n][i] = 0;
+                    if (!driven[i][0]) newHeights[i][0] = 0;
+                    if (!driven[i][n]) newHeights[i][n] = 0;
                 }
             } else if (this.boundaryType === 'free') {
-                // Semi-free boundary (Robin): blend based on stiffness
-                for (let i = 1; i < this.gridSize; i++) {
-                    newHeights[0][i] = newHeights[1][i] * (1 - this.boundaryStiffness);
-                    newHeights[this.gridSize][i] = newHeights[this.gridSize-1][i] * (1 - this.boundaryStiffness);
-                    newHeights[i][0] = newHeights[i][1] * (1 - this.boundaryStiffness);
-                    newHeights[i][this.gridSize] = newHeights[i][this.gridSize-1] * (1 - this.boundaryStiffness);
+                const scale = 1 - this.boundaryStiffness;
+                for (let i = 1; i < n; i++) {
+                    if (!driven[0][i]) newHeights[0][i] = newHeights[1][i] * scale;
+                    if (!driven[n][i]) newHeights[n][i] = newHeights[n - 1][i] * scale;
+                    if (!driven[i][0]) newHeights[i][0] = newHeights[i][1] * scale;
+                    if (!driven[i][n]) newHeights[i][n] = newHeights[i][n - 1] * scale;
                 }
-                // Handle corners
-                newHeights[0][0] = newHeights[1][1] * (1 - this.boundaryStiffness);
-                newHeights[0][this.gridSize] = newHeights[1][this.gridSize-1] * (1 - this.boundaryStiffness);
-                newHeights[this.gridSize][0] = newHeights[this.gridSize-1][1] * (1 - this.boundaryStiffness);
-                newHeights[this.gridSize][this.gridSize] = newHeights[this.gridSize-1][this.gridSize-1] * (1 - this.boundaryStiffness);
+                if (!driven[0][0]) newHeights[0][0] = newHeights[1][1] * scale;
+                if (!driven[0][n]) newHeights[0][n] = newHeights[1][n - 1] * scale;
+                if (!driven[n][0]) newHeights[n][0] = newHeights[n - 1][1] * scale;
+                if (!driven[n][n]) newHeights[n][n] = newHeights[n - 1][n - 1] * scale;
             }
         }
     }
-    
+
     /**
      * Get height map for rendering
      * @returns {Float32Array} Flattened array of heights
      */
     getHeightMap() {
-        const heightMap = new Float32Array((this.gridSize + 1) * (this.gridSize + 1));
+        const stride = this.gridSize + 1;
+        const heightMap = new Float32Array(stride * stride);
         let index = 0;
         for (let i = 0; i <= this.gridSize; i++) {
             for (let j = 0; j <= this.gridSize; j++) {
@@ -200,39 +418,44 @@ class MembranePhysics {
         }
         return heightMap;
     }
-    
+
     /**
      * Get height at specific grid position
      */
     getHeightAt(gridX, gridY) {
-        if (gridX >= 0 && gridX <= this.gridSize && 
+        if (gridX >= 0 && gridX <= this.gridSize &&
             gridY >= 0 && gridY <= this.gridSize) {
             return this.heights[gridX][gridY];
         }
         return 0;
     }
-    
+
     /**
      * Reset membrane to flat state
      */
     reset() {
-        this.initializeArrays();
+        for (let i = 0; i <= this.gridSize; i++) {
+            this.heights[i].fill(0);
+            this._nextHeights[i].fill(0);
+            this.velocities[i].fill(0);
+            this.driven[i].fill(0);
+        }
     }
-    
+
     /**
      * Set wave speed (c = √(T/ρ))
      */
     setWaveSpeed(speed) {
-        this.waveSpeed = Math.max(0.05, Math.min(0.8, speed));
+        this.waveSpeed = Math.max(0.0, Math.min(0.8, speed));
     }
-    
+
     /**
      * Set damping coefficient
      */
     setDamping(damping) {
-        this.damping = Math.max(0, Math.min(0.01, damping));
+        this.damping = Math.max(0, Math.min(0.05, damping));
     }
-    
+
     /**
      * Set boundary type
      */
@@ -241,7 +464,7 @@ class MembranePhysics {
             this.boundaryType = type;
         }
     }
-    
+
     /**
      * Set boundary shape
      */
@@ -250,7 +473,7 @@ class MembranePhysics {
             this.boundaryShape = shape;
         }
     }
-    
+
     /**
      * Update grid resolution (requires reinit)
      */
@@ -274,28 +497,16 @@ class MembraneActuator {
         this.gain = 1.0;
         this.active = true;
     }
-    
-    /**
-     * Apply actuator force to membrane
-     * @param {number} deltaTime - Time step in seconds
-     */
+
     apply(deltaTime) {
         if (!this.active) return;
-        
-        // Calculate sinusoidal force
         this.phase += 2 * Math.PI * this.frequency * deltaTime;
         const force = this.amplitude * Math.sin(this.phase) * this.gain;
-        
-        // Apply to membrane
         this.membrane.applyForce(this.x, this.y, force);
     }
-    
-    /**
-     * Set actuator from audio data
-     * @param {number} audioLevel - Audio amplitude (0-1)
-     */
+
     setFromAudio(audioLevel) {
-        this.amplitude = audioLevel * 10; // Scale to membrane units
+        this.amplitude = audioLevel * 10;
     }
 }
 
