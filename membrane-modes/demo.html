@@ -311,13 +311,13 @@
 
         <div class="control-row">
           <span class="row-label">Colour</span>
-          <button type="button" data-colour="spectral" aria-pressed="true">
+          <button type="button" data-colour="spectral" aria-pressed="false">
             Spectral
           </button>
           <button type="button" data-colour="amber" aria-pressed="false">
             Amber
           </button>
-          <button type="button" data-colour="wireframe" aria-pressed="false">
+          <button type="button" data-colour="wireframe" aria-pressed="true">
             Wireframe
           </button>
 
@@ -338,10 +338,10 @@
 
         <div class="control-row">
           <span class="row-label">Actuator</span>
-          <button type="button" data-act="0.38,0.42" aria-pressed="true">
+          <button type="button" data-act="0.38,0.42" aria-pressed="false">
             Off-centre (0.38, 0.42)
           </button>
-          <button type="button" data-act="0.50,0.50" aria-pressed="false">
+          <button type="button" data-act="0.50,0.50" aria-pressed="true">
             Centre (0.50, 0.50)
           </button>
           <button type="button" data-act="0.22,0.28" aria-pressed="false">
@@ -353,13 +353,13 @@
           <span class="row-label">Tuning</span>
           <label class="hint">
             f₁₁
-            <input type="range" id="slider-f11" min="40" max="160" step="1" value="80" />
-            <span id="val-f11">80 Hz</span>
+            <input type="range" id="slider-f11" min="40" max="160" step="1" value="117" />
+            <span id="val-f11">117 Hz</span>
           </label>
           <label class="hint" style="margin-left:14px">
             Ring T₆₀
-            <input type="range" id="slider-ring" min="0.08" max="1.2" step="0.02" value="0.30" />
-            <span id="val-ring">0.30 s</span>
+            <input type="range" id="slider-ring" min="0.08" max="1.2" step="0.02" value="0.08" />
+            <span id="val-ring">0.08 s</span>
           </label>
         </div>
       </section>
@@ -389,6 +389,18 @@
         u: [300, 870],
       };
 
+      // Starting settings for this page (Harold's pick, 2026-12-14); the buttons and sliders above start on the same values
+      const DEMO_DEFAULTS = {
+        display: /** @type {'strength'} */ ('strength'),
+        colour: /** @type {'wireframe'} */ ('wireframe'),
+        detail: /** @type {'high'} */ ('high'),
+        brightness: /** @type {'loudness'} */ ('loudness'),
+        actuator: { x: 0.5, y: 0.5 },
+        fundamentalHz: 117,
+        maxHz: 32 * 117,
+        ringSeconds: 0.08,
+      };
+
       function ensureMembrane() {
         if (!audioContext) {
           const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -397,6 +409,7 @@
         if (!membrane) {
           const engineParam = new URLSearchParams(location.search).get('engine');
           membrane = createMembrane({
+            ...DEMO_DEFAULTS,
             audioContext,
             source: audioEl,
             engine: engineParam === 'worker' || engineParam === 'worklet' ? engineParam : 'auto',

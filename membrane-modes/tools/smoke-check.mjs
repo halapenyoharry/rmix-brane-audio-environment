@@ -234,6 +234,12 @@ async function run() {
 
     // 1. Play real repo audio loop (demo-loops/bass.wav) via <audio> element
     await cdp.evalInPage(sessionId, `window.__membraneDemo.playLoop('../demo-loops/bass.wav')`);
+    // Measure the engine with the library's own settings, not the demo page's starting look:
+    // the page starts in thin wireframe lines, which light too little of the screen for these brightness checks
+    await cdp.evalInPage(
+      sessionId,
+      `window.__membraneDemo.membrane.set({ colour: 'spectral', actuator: { x: 0.38, y: 0.42 }, fundamentalHz: 80, maxHz: 2560, ringSeconds: 0.3 })`,
+    );
     await sleep(550);
 
     const activeStats = await cdp.evalInPage(
