@@ -207,7 +207,7 @@ async function run() {
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas, all 26 tiles, and visible labels by default
+    // 1. Wait for WebGL canvas, all 27 tiles, and visible labels by default
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,7 +217,7 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
           const canvas = document.querySelector('#canvas-container canvas');
-          if (!dbg || !canvas || tiles.length < 26) return null;
+          if (!dbg || !canvas || tiles.length < 27) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
             const lbl = el.querySelector('.tile-label');
@@ -252,8 +252,8 @@ async function run() {
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 26 tiles');
-    assert.equal(layout.tileCount, 26);
+    assert.ok(layout, 'Timed out waiting for brane app and 27 tiles');
+    assert.equal(layout.tileCount, 27);
     assert.equal(layout.labelsVisible, true);
     assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
     assert.equal(layout.defaults.gridSize, 150);
@@ -661,6 +661,61 @@ async function run() {
     assert.equal(synthRes.offState.releaseScheduled, true);
     assert.equal(synthRes.afterClear.voiceActive, false);
 
+    // 5d. Camera view presets (including God's Eye glide) and wheel zoom toward pointer
+    const camRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        document.querySelector('#tile-camera-view .param-visual > div').click();
+        await new Promise(r => setTimeout(r, 900));
+        const view = dbg.getCameraView();
+        const label = document.querySelector('#tile-camera-view .tile-label').textContent.trim();
+        const gliding = dbg.isCameraGliding();
+        const topPos = { x: dbg.camera.position.x, y: dbg.camera.position.y, z: dbg.camera.position.z };
+        const topTarget = { x: dbg.controls.target.x, y: dbg.controls.target.y, z: dbg.controls.target.z };
+
+        // Instant God's Eye, then zoom in over pointer right of centre
+        window.setCameraView(1, true);
+        const canvas = dbg.renderer.domElement;
+        const rect = canvas.getBoundingClientRect();
+        const clientX = Math.round(innerWidth * 0.72);
+        const clientY = Math.round(innerHeight * 0.55);
+        const rc = new THREE.Raycaster();
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const ndc = new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const hitAtPointer = () => {
+          rc.setFromCamera(ndc, dbg.camera);
+          const q = new THREE.Vector3();
+          return rc.ray.intersectPlane(plane, q) ? q : null;
+        };
+        const p0 = hitAtPointer();
+        const d0 = dbg.camera.position.distanceTo(dbg.controls.target);
+        canvas.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: -300, deltaMode: 0, clientX, clientY, bubbles: true, cancelable: true
+        }));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const p1 = hitAtPointer();
+        const d1 = dbg.camera.position.distanceTo(dbg.controls.target);
+        const drift = p0 && p1 ? p0.distanceTo(p1) : Infinity;
+        const targetX = dbg.controls.target.x;
+
+        window.setCameraView(0, true);
+        return { viewId: view.id, label, gliding, topPos, topTarget, d0, d1, drift, targetX };
+      })()`,
+    );
+    assert.equal(camRes.viewId, 'top');
+    assert.equal(camRes.label, "View: God's Eye");
+    assert.equal(camRes.gliding, false);
+    assert.ok(camRes.topPos.y > 130, `Expected God's Eye y > 130, got ${camRes.topPos.y}`);
+    assert.ok(Math.hypot(camRes.topPos.x, camRes.topPos.z) < 0.5, `Expected near-zero horizontal offset, got ${JSON.stringify(camRes.topPos)}`);
+    assert.ok(Math.hypot(camRes.topTarget.x, camRes.topTarget.y, camRes.topTarget.z) < 0.01);
+    assert.ok(camRes.d1 < camRes.d0 * 0.75, `Expected zoom in below 0.75*d0 (${camRes.d0}), got ${camRes.d1}`);
+    assert.ok(camRes.drift < 1.5, `Expected point under pointer drift < 1.5, got ${camRes.drift}`);
+    assert.ok(camRes.targetX > 1, `Expected target to shift right toward pointer, got ${camRes.targetX}`);
+
     // 6. Visit oneDdemo/index.html and membrane-modes/demo.html with zero errors
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/oneDdemo/index.html` }, sessionId);
     await sleep(400);
@@ -692,6 +747,8 @@ async function run() {
           ballColorCycle: ballColorSeq,
           ballPresets: { center: centerRes.count, corners: cornerRes.placed.length },
           synthVoiceVerified: true,
+          cameraViews: 5,
+          zoomToPointerVerified: true,
           freezeDiff: freezeCheck.maxFreezeDiff,
           resumeDiff: Number(freezeCheck.maxResumeDiff.toFixed(5)),
           heightmapSize: `${freezeCheck.hmWidth}x${freezeCheck.hmHeight}`,

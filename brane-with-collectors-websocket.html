@@ -351,6 +351,49 @@
         controls.dampingFactor = 0.05;
         controls.target.set(0, 0, 0);
 
+        // ─── Camera views ───
+        const CAMERA_VIEWS = [
+            { id: 'front',   name: 'Front',       pos: [0, 45, 155],   target: [0, 0, 0] },
+            { id: 'top',     name: "God's Eye",   pos: [0, 140, 0.01], target: [0, 0, 0] },
+            { id: 'horizon', name: 'Low Horizon', pos: [0, 14, 150],   target: [0, 0, 0] },
+            { id: 'corner',  name: 'Corner',      pos: [130, 90, 130], target: [0, 0, 0] },
+            { id: 'side',    name: 'Side',        pos: [170, 35, 0],   target: [0, 0, 0] }
+        ];
+        let cameraViewIndex = 0;
+        let cameraTween = null; // { fromPos, toPos, fromTarget, toTarget, start, dur }
+        function setCameraView(index, instant = false) {
+            cameraViewIndex = ((index % CAMERA_VIEWS.length) + CAMERA_VIEWS.length) % CAMERA_VIEWS.length;
+            const v = CAMERA_VIEWS[cameraViewIndex];
+            const toPos = new THREE.Vector3(...v.pos), toTarget = new THREE.Vector3(...v.target);
+            if (instant) {
+                cameraTween = null;
+                camera.position.copy(toPos);
+                controls.target.copy(toTarget);
+                controls.update();
+            } else {
+                cameraTween = {
+                    fromPos: camera.position.clone(),
+                    toPos,
+                    fromTarget: controls.target.clone(),
+                    toTarget,
+                    start: performance.now(),
+                    dur: 700
+                };
+            }
+            if (typeof setTileLabel === 'function') setTileLabel('camera-view', `View: ${v.name}`);
+            return v;
+        }
+        function cycleCameraView() { return setCameraView(cameraViewIndex + 1); }
+        function stepCameraTween(now) {
+            if (!cameraTween) return;
+            const t = Math.min(1, (now - cameraTween.start) / cameraTween.dur);
+            const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+            camera.position.lerpVectors(cameraTween.fromPos, cameraTween.toPos, e);
+            controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, e);
+            if (t >= 1) cameraTween = null;
+        }
+        controls.addEventListener('start', () => { cameraTween = null; });
+
         // Performance monitor (press P to toggle, Shift+P to log report)
         const stats = new Stats();
         stats.domElement.style.cssText = 'position:fixed;bottom:0;left:0;cursor:pointer;opacity:0.9;z-index:10000;display:none;transform:scale(2);transform-origin:bottom left;';
@@ -494,6 +537,43 @@
         let membrane = new THREE.Mesh(geometry, material);
         membrane.rotation.x = -Math.PI / 2;
         scene.add(membrane);
+
+        // Zoom toward the pointer (capture phase intercepts wheel before r150 OrbitControls)
+        const zoomRaycaster = new THREE.Raycaster();
+        const zoomNdc = new THREE.Vector2();
+        const zoomPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        function zoomAtPointer(clientX, clientY, deltaY, deltaMode = 0, ctrlKey = false) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            zoomNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+            zoomNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+            zoomRaycaster.setFromCamera(zoomNdc, camera);
+            let P = null;
+            const hits = zoomRaycaster.intersectObject(membrane);
+            if (hits.length) P = hits[0].point.clone();
+            if (!P) {
+                const q = new THREE.Vector3();
+                if (zoomRaycaster.ray.intersectPlane(zoomPlane, q)) P = q;
+            }
+            if (!P) P = controls.target.clone();
+            let dy = deltaY;
+            if (deltaMode === 1) dy *= 33;
+            else if (deltaMode === 2) dy *= 400;
+            const s = Math.exp(dy * (ctrlKey ? 0.01 : 0.0015));
+            const newPos = P.clone().add(camera.position.clone().sub(P).multiplyScalar(s));
+            const newTarget = P.clone().add(controls.target.clone().sub(P).multiplyScalar(s));
+            const dist = newPos.distanceTo(newTarget);
+            if (dist < 5 || dist > 800) return false;
+            cameraTween = null;
+            camera.position.copy(newPos);
+            controls.target.copy(newTarget);
+            controls.update();
+            return true;
+        }
+        document.getElementById('canvas-container').addEventListener('wheel', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            zoomAtPointer(e.clientX, e.clientY, e.deltaY, e.deltaMode, e.ctrlKey);
+        }, { capture: true, passive: false });
 
         // Physics Engine Integration
         const physics = new MembranePhysics({
@@ -1853,6 +1933,8 @@
                 return;
             }
 
+            if (/^[1-5]$/.test(e.key)) { setCameraView(Number(e.key) - 1); return; }
+
             if (e.key === 'f' || e.key === 'F') {
                 // Toggle fullscreen
                 if (!document.fullscreenElement) {
@@ -1944,6 +2026,7 @@
 
             material.uniforms.time.value = now * 0.001;
 
+            stepCameraTween(now);
             controls.update();
             renderer.render(scene, camera);
         }
@@ -1984,6 +2067,7 @@
                 'fullscreen':       'Fullscreen',
                 'place-center':     'Ball: Center',
                 'place-corners':    'Balls: Corners',
+                'camera-view':      `View: ${CAMERA_VIEWS[cameraViewIndex].name}`,
                 'synth-pad':        'Synth Pad',
                 'keyboard':         'Synth Keys'
             };
@@ -2022,6 +2106,7 @@
                 'fullscreen':       { x: 1050, y: 122 },
                 'place-center':     { x: 12,   y: 160 },
                 'place-corners':    { x: 12,   y: 262 },
+                'camera-view':      { x: 12,   y: 364 },
                 'synth-pad':        { x: 12,   y: Math.max(340, window.innerHeight - 200) },
                 'keyboard':         { x: Math.max(326, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
             };
@@ -2282,6 +2367,8 @@
                 button.title = 'Put one ball in the centre (replaces balls)';
             } else if (tileData.action === 'placeCornerBalls') {
                 button.title = 'Put a ball centred on each corner (replaces balls)';
+            } else if (tileData.action === 'cycleCameraView') {
+                button.title = 'Next camera view (keys 1-5 jump to views)';
             }
 
             button.addEventListener('click', () => {
@@ -2305,6 +2392,8 @@
                     placeCenterBall();
                 } else if (tileData.action === 'placeCornerBalls') {
                     placeCornerBalls();
+                } else if (tileData.action === 'cycleCameraView') {
+                    cycleCameraView();
                 } else if (tileData.action === 'exportHeightmap') {
                     exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
@@ -3244,6 +3333,9 @@
         window.clearCollectors = clearCollectors;
         window.placeCenterBall = placeCenterBall;
         window.placeCornerBalls = placeCornerBalls;
+        window.setCameraView = setCameraView;
+        window.cycleCameraView = cycleCameraView;
+        window.zoomAtPointer = zoomAtPointer;
         window.resetMembrane = resetMembrane;
         window.keyboardNoteOn = keyboardNoteOn;
         window.keyboardNoteOff = keyboardNoteOff;
@@ -3252,6 +3344,7 @@
         window._braneDebug = {
             scene,
             camera,
+            controls,
             renderer,
             physics,
             material,
@@ -3261,6 +3354,8 @@
             getBoundaryMode: () => BOUNDARY_MODES[boundaryModeIndex],
             getPalette: () => PALETTES[paletteIndex],
             getBallColor: () => BALL_COLORS[ballColorIndex],
+            getCameraView: () => CAMERA_VIEWS[cameraViewIndex],
+            isCameraGliding: () => !!cameraTween,
             getLabelsVisible: () => labelsVisible,
             setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); },
             getSynthPatch: () => ({ ...synthPatch }),

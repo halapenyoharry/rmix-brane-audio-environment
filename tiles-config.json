@@ -227,6 +227,15 @@
       "icon": "∷"
     },
     {
+      "id": "camera-view",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleCameraView",
+      "color": "#a5f3fc",
+      "icon": "◎"
+    },
+    {
       "id": "synth-pad",
       "type": "synth-pad",
       "width": 300,
