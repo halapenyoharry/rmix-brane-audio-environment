@@ -209,6 +209,31 @@
       "resizable": true
     },
     {
+      "id": "place-center",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "placeCenterBall",
+      "color": "#ff3b5c",
+      "icon": "◉"
+    },
+    {
+      "id": "place-corners",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "placeCornerBalls",
+      "color": "#ff3b5c",
+      "icon": "∷"
+    },
+    {
+      "id": "synth-pad",
+      "type": "synth-pad",
+      "width": 300,
+      "height": 170,
+      "color": "#f59e0b"
+    },
+    {
       "id": "keyboard",
       "type": "keyboard",
       "width": 320,

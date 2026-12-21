@@ -79,6 +79,10 @@
         .black-key.key-active {
             background: linear-gradient(to bottom, #00b8d4, #006070) !important;
         }
+        .synth-pad.pad-active {
+            background: rgba(245, 158, 11, 0.55) !important;
+            box-shadow: 0 0 18px rgba(245, 158, 11, 0.75);
+        }
 
         .param-visual {
             width: 100%;
@@ -717,7 +721,7 @@
                 const modeId = COUPLING_MODES[couplingModeIndex].id;
                 const memHeight = physics.getHeightAt(this.gridX, this.gridY);
 
-                if (modeId === 'mallet') {
+                if (modeId === 'mallet' || modeId === 'bonded') {
                     this.visual.position.y = this.worldRadius + this.lastDisplacement * waveH;
                 } else {
                     this.visual.position.y = this.worldRadius + memHeight * waveH;
@@ -839,6 +843,7 @@
                 micActive = false;
             }
             Object.keys(activeNotes).forEach(p => keyboardNoteOff(Number(p)));
+            synthAllOff();
             audioEnabled = false;
             if (leftAudioData) leftAudioData.fill(0);
             if (rightAudioData) rightAudioData.fill(0);
@@ -1032,6 +1037,18 @@
             });
             collectors = [];
             updateMiniMembrane();
+        }
+
+        function placeCenterBall() {
+            clearActuators();
+            return addActuator(0, 0, 'mono');
+        }
+
+        function placeCornerBalls() {
+            clearActuators();
+            const e = membraneSize / 2;
+            return [[-e, -e, 'left'], [e, -e, 'right'], [-e, e, 'left'], [e, e, 'right']]
+                .map(([x, y, ch]) => addActuator(x, y, ch));
         }
 
         // Audio control wrappers for tiles
@@ -1524,6 +1541,101 @@
 
         // ─── End Keyboard Instrument ──────────────────────────────────────
 
+        // ─── Synth Pad: one oscillator → low-pass filter → ADSR, mono, one note per press ───
+        const SYNTH_WAVES = ['sawtooth', 'square', 'triangle', 'sine'];
+        const SYNTH_WAVE_LABELS = { sawtooth: 'Saw', square: 'Square', triangle: 'Tri', sine: 'Sine' };
+        const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+        const synthPatch = { wave: 'sawtooth', note: 48, cutoff: 1800, resonance: 6, attack: 0.005, decay: 0.25, sustain: 0, release: 0.2 };
+        const fmtSec = v => v < 0.1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(2)}s`;
+        const SYNTH_CONTROLS = [
+            { key: 'note',      label: 'Note',    min: 24,    max: 84,    step: 1, scale: 'lin', fmt: v => NOTE_NAMES[v % 12] + (Math.floor(v / 12) - 1) },
+            { key: 'cutoff',    label: 'Cutoff',  min: 60,    max: 12000, scale: 'log', fmt: v => v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}` },
+            { key: 'resonance', label: 'Reso',    min: 0.5,   max: 20,    scale: 'lin', fmt: v => v.toFixed(1) },
+            { key: 'attack',    label: 'Attack',  min: 0.001, max: 2,     scale: 'log', fmt: fmtSec },
+            { key: 'decay',     label: 'Decay',   min: 0.01,  max: 2,     scale: 'log', fmt: fmtSec },
+            { key: 'sustain',   label: 'Sustain', min: 0,     max: 1,     scale: 'lin', fmt: v => `${Math.round(v * 100)}%` },
+            { key: 'release',   label: 'Release', min: 0.01,  max: 3,     scale: 'log', fmt: fmtSec }
+        ];
+        function synthCtrlToPct(c, v) { return c.scale === 'log' ? Math.log(v / c.min) / Math.log(c.max / c.min) : (v - c.min) / (c.max - c.min); }
+        function synthPctToCtrl(c, p) {
+            p = Math.max(0, Math.min(1, p));
+            let v = c.scale === 'log' ? c.min * Math.pow(c.max / c.min, p) : c.min + p * (c.max - c.min);
+            if (c.step) v = Math.round(v / c.step) * c.step;
+            return Math.max(c.min, Math.min(c.max, v));
+        }
+        let synthBus = null, synthBusAnalyserL = null, synthBusAnalyserR = null, synthVoice = null;
+        function ensureSynthBus() {
+            if (!audioContext) audioContext = new AudioContext();
+            if (audioContext.state === 'suspended') audioContext.resume();
+            if (!leftAnalyser || !rightAnalyser) {
+                leftAnalyser = audioContext.createAnalyser(); leftAnalyser.fftSize = 256; leftAnalyser.smoothingTimeConstant = 0.3;
+                rightAnalyser = audioContext.createAnalyser(); rightAnalyser.fftSize = 256; rightAnalyser.smoothingTimeConstant = 0.3;
+                leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                rightAudioData = new Float32Array(rightAnalyser.fftSize);
+            }
+            if (!synthBus) { synthBus = audioContext.createGain(); synthBus.gain.value = 0.35; synthBus.connect(audioContext.destination); }
+            // Tab capture replaces the analysers, so reconnect whenever they change
+            if (synthBusAnalyserL !== leftAnalyser) { synthBus.connect(leftAnalyser); synthBusAnalyserL = leftAnalyser; }
+            if (synthBusAnalyserR !== rightAnalyser) { synthBus.connect(rightAnalyser); synthBusAnalyserR = rightAnalyser; }
+        }
+        function synthKillVoice(v, when) {
+            try {
+                v.amp.gain.cancelScheduledValues(when);
+                v.amp.gain.setValueAtTime(v.amp.gain.value, when);
+                v.amp.gain.linearRampToValueAtTime(0, when + 0.005);
+                v.osc.stop(when + 0.01);
+            } catch (e) {}
+        }
+        function synthNoteOn() {
+            ensureSynthBus();
+            const now = audioContext.currentTime;
+            if (synthVoice) synthKillVoice(synthVoice, now);
+            const p = synthPatch;
+            const freq = midiToFreq(p.note);
+            const osc = audioContext.createOscillator();
+            osc.type = p.wave;
+            osc.frequency.setValueAtTime(freq, now);
+            const filter = audioContext.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(p.cutoff, now);
+            filter.Q.setValueAtTime(p.resonance, now);
+            const amp = audioContext.createGain();
+            const a = Math.max(0.001, p.attack), d = Math.max(0.005, p.decay);
+            amp.gain.setValueAtTime(0, now);
+            amp.gain.linearRampToValueAtTime(1, now + a);
+            amp.gain.linearRampToValueAtTime(p.sustain, now + a + d);
+            osc.connect(filter); filter.connect(amp); amp.connect(synthBus);
+            osc.start(now);
+            const voice = { osc, filter, amp, adEnd: now + a + d, sustain: p.sustain, releaseScheduled: false, frequency: freq };
+            osc.onended = () => { try { amp.disconnect(); } catch (e) {} if (synthVoice === voice) synthVoice = null; };
+            synthVoice = voice;
+            audioEnabled = true;
+            demoMode = false;
+            updateToggleStates();
+            return voice;
+        }
+        function synthNoteOff() {
+            const v = synthVoice;
+            if (!v || v.releaseScheduled || !audioContext) return;
+            const now = audioContext.currentTime;
+            const relStart = Math.max(now, v.adEnd);   // a quick tap still plays full attack + decay
+            const r = Math.max(0.01, synthPatch.release);
+            if (relStart > now) {
+                v.amp.gain.setValueAtTime(v.sustain, relStart);
+            } else {
+                v.amp.gain.cancelScheduledValues(now);
+                v.amp.gain.setValueAtTime(v.sustain, now);
+            }
+            v.amp.gain.linearRampToValueAtTime(0, relStart + r);
+            v.osc.stop(relStart + r + 0.05);
+            v.releaseScheduled = true;
+        }
+        function synthAllOff() {
+            if (synthVoice && audioContext) synthKillVoice(synthVoice, audioContext.currentTime);
+            synthVoice = null;
+        }
+        // ─── End Synth Pad ────────────────────────────────────────────────
+
         // Update audio data from stereo channels
         function updateAudioData() {
             if (audioEnabled && leftAnalyser && rightAnalyser && leftAudioData && rightAudioData) {
@@ -1870,6 +1982,9 @@
                 'wireframe':        'Wireframe',
                 'labels':           'Labels',
                 'fullscreen':       'Fullscreen',
+                'place-center':     'Ball: Center',
+                'place-corners':    'Balls: Corners',
+                'synth-pad':        'Synth Pad',
                 'keyboard':         'Synth Keys'
             };
             return labels[tileData.id] || tileData.id;
@@ -1905,7 +2020,10 @@
                 'clear-all':        { x: 976,  y: 122 },
                 'labels':           { x: 1050, y: 10 },
                 'fullscreen':       { x: 1050, y: 122 },
-                'keyboard':         { x: Math.max(12, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
+                'place-center':     { x: 12,   y: 160 },
+                'place-corners':    { x: 12,   y: 262 },
+                'synth-pad':        { x: 12,   y: Math.max(340, window.innerHeight - 200) },
+                'keyboard':         { x: Math.max(326, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
             };
             tilesConfig.tiles.forEach(tile => {
                 tilePositions[tile.id] = defaultPositions[tile.id] || { x: 10, y: 10 };
@@ -1994,6 +2112,8 @@
                 createSliderTile(visual, tileData);
             } else if (tileData.type === 'keyboard') {
                 createKeyboardTile(visual, tileData);
+            } else if (tileData.type === 'synth-pad') {
+                createSynthPadTile(visual, tileData);
             } else if (tileData.type === 'mini-membrane') {
                 createMiniMembraneTile(visual, tileData);
             }
@@ -2158,6 +2278,10 @@
                 button.title = 'Stop audio/demo, remove actuators and collectors, flatten membrane';
             } else if (tileData.action === 'exportHeightmap') {
                 button.title = 'Export heightmap PNG';
+            } else if (tileData.action === 'placeCenterBall') {
+                button.title = 'Put one ball in the centre (replaces balls)';
+            } else if (tileData.action === 'placeCornerBalls') {
+                button.title = 'Put a ball centred on each corner (replaces balls)';
             }
 
             button.addEventListener('click', () => {
@@ -2177,6 +2301,10 @@
                     cycleBoundary();
                 } else if (tileData.action === 'cycleBallColor') {
                     cycleBallColor();
+                } else if (tileData.action === 'placeCenterBall') {
+                    placeCenterBall();
+                } else if (tileData.action === 'placeCornerBalls') {
+                    placeCornerBalls();
                 } else if (tileData.action === 'exportHeightmap') {
                     exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
@@ -2826,6 +2954,214 @@
             keyboardDisplayElement = container;
         }
 
+        // Synth Pad tile — one oscillator, low-pass filter, ADSR, mono one-note pad
+        function createSynthPadTile(visual, tileData) {
+            const accent = tileData.color || '#f59e0b';
+            const container = document.createElement('div');
+            container.style.cssText = `
+                width: 100%; height: 100%;
+                display: flex; gap: 6px; padding: 6px;
+                background: rgba(10, 14, 39, 0.8);
+                border-radius: 6px; overflow: hidden;
+                user-select: none; color: ${accent};
+            `;
+
+            const controlsCol = document.createElement('div');
+            controlsCol.style.cssText = `
+                width: 172px; flex-shrink: 0;
+                display: flex; flex-direction: column;
+                justify-content: space-between;
+            `;
+
+            const pad = document.createElement('div');
+            pad.className = 'synth-pad';
+            pad.style.cssText = `
+                flex: 1; display: flex; flex-direction: column;
+                align-items: center; justify-content: center; gap: 4px;
+                border-radius: 8px; border: 2px solid ${accent};
+                background: rgba(245, 158, 11, 0.15);
+                cursor: pointer; transition: background 0.08s, box-shadow 0.08s;
+                touch-action: none;
+            `;
+            const padMain = document.createElement('div');
+            padMain.textContent = 'TAP';
+            padMain.style.cssText = 'font-size: 16px; font-weight: bold; letter-spacing: 2px; pointer-events: none;';
+            const padSub = document.createElement('div');
+            padSub.className = 'synth-pad-sub';
+            padSub.style.cssText = 'font-size: 9px; opacity: 0.85; pointer-events: none; text-align: center;';
+            pad.appendChild(padMain);
+            pad.appendChild(padSub);
+
+            const noteCtrl = SYNTH_CONTROLS[0];
+            function updatePadSub() {
+                padSub.textContent = `${noteCtrl.fmt(synthPatch.note)} · ${SYNTH_WAVE_LABELS[synthPatch.wave]}`;
+            }
+
+            // Wave selector row
+            const waveRow = document.createElement('div');
+            waveRow.className = 'synth-wave';
+            waveRow.style.cssText = `
+                display: flex; align-items: center; justify-content: space-between;
+                height: 18px; padding: 0 2px; font-size: 9px;
+                border-bottom: 1px solid rgba(245, 158, 11, 0.2);
+                margin-bottom: 2px;
+            `;
+            const waveTitle = document.createElement('span');
+            waveTitle.textContent = 'Wave';
+            waveTitle.style.cssText = 'opacity: 0.75; width: 40px;';
+            const waveCtrl = document.createElement('div');
+            waveCtrl.style.cssText = 'display: flex; align-items: center; gap: 6px; flex: 1; justify-content: center;';
+            const wavePrev = document.createElement('span');
+            wavePrev.textContent = '◀';
+            wavePrev.style.cssText = 'cursor: pointer; opacity: 0.75; padding: 0 3px;';
+            const waveLabel = document.createElement('span');
+            waveLabel.textContent = SYNTH_WAVE_LABELS[synthPatch.wave];
+            waveLabel.style.cssText = 'cursor: pointer; min-width: 40px; text-align: center; font-weight: 600;';
+            const waveNext = document.createElement('span');
+            waveNext.textContent = '▶';
+            waveNext.style.cssText = 'cursor: pointer; opacity: 0.75; padding: 0 3px;';
+
+            function stepWave(dir) {
+                const idx = SYNTH_WAVES.indexOf(synthPatch.wave);
+                synthPatch.wave = SYNTH_WAVES[(idx + dir + SYNTH_WAVES.length) % SYNTH_WAVES.length];
+                waveLabel.textContent = SYNTH_WAVE_LABELS[synthPatch.wave];
+                updatePadSub();
+            }
+            const stopOnly = (e) => { e.stopPropagation(); };
+            wavePrev.addEventListener('mousedown', stopOnly);
+            wavePrev.addEventListener('touchstart', stopOnly, { passive: true });
+            wavePrev.addEventListener('click', (e) => { e.stopPropagation(); stepWave(-1); });
+            waveLabel.addEventListener('mousedown', stopOnly);
+            waveLabel.addEventListener('touchstart', stopOnly, { passive: true });
+            waveLabel.addEventListener('click', (e) => { e.stopPropagation(); stepWave(1); });
+            waveNext.addEventListener('mousedown', stopOnly);
+            waveNext.addEventListener('touchstart', stopOnly, { passive: true });
+            waveNext.addEventListener('click', (e) => { e.stopPropagation(); stepWave(1); });
+
+            waveCtrl.appendChild(wavePrev);
+            waveCtrl.appendChild(waveLabel);
+            waveCtrl.appendChild(waveNext);
+            waveRow.appendChild(waveTitle);
+            waveRow.appendChild(waveCtrl);
+            controlsCol.appendChild(waveRow);
+
+            // Parameter rows
+            SYNTH_CONTROLS.forEach((c) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display: flex; align-items: center; gap: 6px; height: 16px;';
+
+                const lbl = document.createElement('span');
+                lbl.textContent = c.label;
+                lbl.style.cssText = 'font-size: 9px; width: 40px; flex-shrink: 0; opacity: 0.8;';
+
+                const track = document.createElement('div');
+                track.className = 'synth-track';
+                track.dataset.key = c.key;
+                track.style.cssText = `
+                    flex: 1; height: 4px; border-radius: 2px;
+                    background: rgba(245, 158, 11, 0.25);
+                    position: relative; cursor: pointer; touch-action: none;
+                `;
+
+                const thumb = document.createElement('div');
+                thumb.style.cssText = `
+                    position: absolute; width: 10px; height: 10px;
+                    border-radius: 50%; background: ${accent};
+                    top: 50%; transform: translate(-50%, -50%);
+                    box-shadow: 0 0 6px ${accent}; pointer-events: none;
+                `;
+                track.appendChild(thumb);
+
+                const readout = document.createElement('span');
+                readout.style.cssText = 'font-size: 9px; width: 34px; flex-shrink: 0; text-align: right; opacity: 0.9;';
+
+                function applyValue(v) {
+                    synthPatch[c.key] = v;
+                    thumb.style.left = `${synthCtrlToPct(c, v) * 100}%`;
+                    readout.textContent = c.fmt(v);
+                    if (c.key === 'note') updatePadSub();
+                }
+                applyValue(synthPatch[c.key]);
+
+                function setFromClientX(clientX) {
+                    const rect = track.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const pct = (clientX - rect.left) / rect.width;
+                    applyValue(synthPctToCtrl(c, pct));
+                }
+
+                track.addEventListener('mousedown', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setFromClientX(e.clientX);
+                    const onMove = (ev) => { setFromClientX(ev.clientX); };
+                    const onUp = () => {
+                        document.removeEventListener('mousemove', onMove);
+                        document.removeEventListener('mouseup', onUp);
+                    };
+                    document.addEventListener('mousemove', onMove);
+                    document.addEventListener('mouseup', onUp);
+                });
+
+                track.addEventListener('touchstart', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    if (e.touches[0]) setFromClientX(e.touches[0].clientX);
+                    const onMove = (ev) => {
+                        if (ev.touches[0]) setFromClientX(ev.touches[0].clientX);
+                    };
+                    const onEnd = () => {
+                        document.removeEventListener('touchmove', onMove);
+                        document.removeEventListener('touchend', onEnd);
+                        document.removeEventListener('touchcancel', onEnd);
+                    };
+                    document.addEventListener('touchmove', onMove, { passive: true });
+                    document.addEventListener('touchend', onEnd);
+                    document.addEventListener('touchcancel', onEnd);
+                }, { passive: false });
+
+                track.addEventListener('wheel', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const curPct = synthCtrlToPct(c, synthPatch[c.key]);
+                    applyValue(synthPctToCtrl(c, curPct + (e.deltaY < 0 ? 0.02 : -0.02)));
+                }, { passive: false });
+
+                row.appendChild(lbl);
+                row.appendChild(track);
+                row.appendChild(readout);
+                controlsCol.appendChild(row);
+            });
+
+            updatePadSub();
+
+            let padHeld = false;
+            function pressPad(e) {
+                e.stopPropagation();
+                e.preventDefault();
+                padHeld = true;
+                pad.classList.add('pad-active');
+                synthNoteOn();
+            }
+            function releasePad() {
+                if (!padHeld) return;
+                padHeld = false;
+                pad.classList.remove('pad-active');
+                synthNoteOff();
+            }
+            pad.addEventListener('mousedown', pressPad);
+            pad.addEventListener('touchstart', pressPad, { passive: false });
+            pad.addEventListener('mouseup', releasePad);
+            pad.addEventListener('mouseleave', () => { if (padHeld) releasePad(); });
+            pad.addEventListener('touchend', releasePad);
+            pad.addEventListener('touchcancel', releasePad);
+
+            container.appendChild(controlsCol);
+            container.appendChild(pad);
+            visual.appendChild(container);
+            visual.tileData = tileData;
+        }
+
         // Mini-membrane - shows actuator/collector positions as SVG dots
         function createMiniMembraneTile(visual, tileData) {
             const container = document.createElement('div');
@@ -2906,9 +3242,13 @@
         window.addCollector = addCollector;
         window.clearActuators = clearActuators;
         window.clearCollectors = clearCollectors;
+        window.placeCenterBall = placeCenterBall;
+        window.placeCornerBalls = placeCornerBalls;
         window.resetMembrane = resetMembrane;
         window.keyboardNoteOn = keyboardNoteOn;
         window.keyboardNoteOff = keyboardNoteOff;
+        window.synthNoteOn = synthNoteOn;
+        window.synthNoteOff = synthNoteOff;
         window._braneDebug = {
             scene,
             camera,
@@ -2922,7 +3262,15 @@
             getPalette: () => PALETTES[paletteIndex],
             getBallColor: () => BALL_COLORS[ballColorIndex],
             getLabelsVisible: () => labelsVisible,
-            setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); }
+            setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); },
+            getSynthPatch: () => ({ ...synthPatch }),
+            setSynthParam: (k, v) => { synthPatch[k] = v; },
+            getSynthState: () => ({
+                voiceActive: !!synthVoice,
+                releaseScheduled: synthVoice ? synthVoice.releaseScheduled : false,
+                frequency: synthVoice ? synthVoice.frequency : null,
+                wave: synthVoice ? synthVoice.osc.type : null
+            })
         };
 
         // Initialize and start

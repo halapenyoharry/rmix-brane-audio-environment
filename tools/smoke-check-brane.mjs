@@ -207,7 +207,7 @@ async function run() {
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas, all 23 tiles, and visible labels by default
+    // 1. Wait for WebGL canvas, all 26 tiles, and visible labels by default
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,7 +217,7 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
           const canvas = document.querySelector('#canvas-container canvas');
-          if (!dbg || !canvas || tiles.length < 23) return null;
+          if (!dbg || !canvas || tiles.length < 26) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
             const lbl = el.querySelector('.tile-label');
@@ -252,8 +252,8 @@ async function run() {
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 23 tiles');
-    assert.equal(layout.tileCount, 23);
+    assert.ok(layout, 'Timed out waiting for brane app and 26 tiles');
+    assert.equal(layout.tileCount, 26);
     assert.equal(layout.labelsVisible, true);
     assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
     assert.equal(layout.defaults.gridSize, 150);
@@ -343,7 +343,7 @@ async function run() {
             if (h[k] > max) max = h[k];
           }
           const act = dbg.getActuators()[0];
-          const expectedY = act.worldRadius + dbg.physics.getHeightAt(act.gridX, act.gridY) * dbg.material.uniforms.waveHeight.value;
+          const expectedY = act.worldRadius + act.lastDisplacement * dbg.material.uniforms.waveHeight.value;
           const trackingErr = Math.abs(act.visual.position.y - expectedY);
           return { min, max, trackingErr };
         })()`,
@@ -555,6 +555,112 @@ async function run() {
     assert.equal(stopCheck.maxPhys, 0, 'X (Stop & Clear) must flatten physics heights to 0 even with damping=0');
     assert.equal(stopCheck.maxMeshZ, 0, 'X (Stop & Clear) must flatten Three.js mesh Z to 0');
 
+    // 5c. Centre & Corner ball placement tiles + Synth Pad one-note voice
+    const centerRes = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const dbg = window._braneDebug;
+        document.querySelector('#tile-place-center .param-visual > div').click();
+        const acts = dbg.getActuators();
+        return {
+          count: acts.length,
+          x: acts[0] ? acts[0].x : null,
+          y: acts[0] ? acts[0].y : null,
+          gridXf: acts[0] ? acts[0].gridXf : null,
+          gridYf: acts[0] ? acts[0].gridYf : null,
+          half: dbg.physics.gridSize / 2
+        };
+      })()`,
+    );
+    assert.equal(centerRes.count, 1);
+    assert.equal(centerRes.x, 0);
+    assert.equal(centerRes.y, 0);
+    assert.equal(centerRes.gridXf, centerRes.half);
+    assert.equal(centerRes.gridYf, centerRes.half);
+
+    const cornerRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        document.querySelector('#tile-place-corners .param-visual > div').click();
+        const n = dbg.physics.gridSize;
+        const placed = dbg.getActuators().map(a => ({
+          x: a.x, y: a.y, channel: a.channel, gridXf: a.gridXf, gridYf: a.gridYf
+        }));
+        window.damping = 0.02217;
+        dbg.setDemoMode(true);
+        for (let f = 0; f < 30; f++) {
+          await new Promise(r => requestAnimationFrame(r));
+        }
+        const h = dbg.physics.getHeightMap();
+        let allFinite = true;
+        for (let k = 0; k < h.length; k++) {
+          if (!Number.isFinite(h[k])) { allFinite = false; break; }
+        }
+        let maxCornerAbs = 0;
+        for (let i = 1; i <= 6; i++) {
+          for (let j = 1; j <= 6; j++) {
+            const ah = Math.abs(dbg.physics.heights[i][j]);
+            if (ah > maxCornerAbs) maxCornerAbs = ah;
+          }
+        }
+        const waveH = dbg.material.uniforms.waveHeight.value;
+        const maxTrackErr = Math.max(...dbg.getActuators().map(a =>
+          Math.abs(a.visual.position.y - (a.worldRadius + a.lastDisplacement * waveH))
+        ));
+        dbg.setDemoMode(false);
+        return { placed, gridSize: n, allFinite, maxCornerAbs, maxTrackErr };
+      })()`,
+    );
+    assert.equal(cornerRes.placed.length, 4);
+    for (const a of cornerRes.placed) {
+      assert.equal(Math.abs(a.x), 100);
+      assert.equal(Math.abs(a.y), 100);
+      assert.equal(a.channel, a.x < 0 ? 'left' : 'right');
+      assert.ok(a.gridXf === 0 || a.gridXf === cornerRes.gridSize);
+      assert.ok(a.gridYf === 0 || a.gridYf === cornerRes.gridSize);
+    }
+    assert.equal(cornerRes.allFinite, true, 'Corner ball simulation must remain finite');
+    assert.ok(cornerRes.maxCornerAbs > 0.005, `Corner ball must excite interior corner cells, got ${cornerRes.maxCornerAbs}`);
+    assert.ok(cornerRes.maxTrackErr < 1e-6, `Corner ball tracking error too large: ${cornerRes.maxTrackErr}`);
+
+    const synthRes = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const dbg = window._braneDebug;
+        const defaultPatch = dbg.getSynthPatch();
+        const spans = Array.from(document.querySelectorAll('#tile-synth-pad .synth-wave span'));
+        const nextBtn = spans.find(s => s.textContent === '▶');
+        nextBtn.click();
+        const waveAfterClick = dbg.getSynthPatch().wave;
+        const pad = document.querySelector('#tile-synth-pad .synth-pad');
+        pad.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        const onState = dbg.getSynthState();
+        pad.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        const offState = dbg.getSynthState();
+        pad.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        document.querySelector('#tile-clear-all .param-visual > div').click();
+        const afterClear = dbg.getSynthState();
+        return { defaultPatch, waveAfterClick, onState, offState, afterClear };
+      })()`,
+    );
+    assert.deepEqual(synthRes.defaultPatch, {
+      wave: 'sawtooth',
+      note: 48,
+      cutoff: 1800,
+      resonance: 6,
+      attack: 0.005,
+      decay: 0.25,
+      sustain: 0,
+      release: 0.2
+    });
+    assert.equal(synthRes.waveAfterClick, 'square');
+    assert.equal(synthRes.onState.voiceActive, true);
+    assert.equal(synthRes.onState.wave, 'square');
+    assert.ok(Math.abs(synthRes.onState.frequency - 130.8128) < 0.01);
+    assert.equal(synthRes.offState.releaseScheduled, true);
+    assert.equal(synthRes.afterClear.voiceActive, false);
+
     // 6. Visit oneDdemo/index.html and membrane-modes/demo.html with zero errors
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/oneDdemo/index.html` }, sessionId);
     await sleep(400);
@@ -584,6 +690,8 @@ async function run() {
           signedWaveVerified: sawPositive && sawNegative,
           couplingCycle: couplingSeq,
           ballColorCycle: ballColorSeq,
+          ballPresets: { center: centerRes.count, corners: cornerRes.placed.length },
+          synthVoiceVerified: true,
           freezeDiff: freezeCheck.maxFreezeDiff,
           resumeDiff: Number(freezeCheck.maxResumeDiff.toFixed(5)),
           heightmapSize: `${freezeCheck.hmWidth}x${freezeCheck.hmHeight}`,
