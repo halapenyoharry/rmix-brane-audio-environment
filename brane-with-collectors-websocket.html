@@ -381,6 +381,7 @@
                 };
             }
             if (typeof setTileLabel === 'function') setTileLabel('camera-view', `View: ${v.name}`);
+            if (typeof setCameraMove === 'function' && cameraMoveIndex !== 0) setCameraMove(0);
             return v;
         }
         function cycleCameraView() { return setCameraView(cameraViewIndex + 1); }
@@ -392,7 +393,88 @@
             controls.target.lerpVectors(cameraTween.fromTarget, cameraTween.toTarget, e);
             if (t >= 1) cameraTween = null;
         }
-        controls.addEventListener('start', () => { cameraTween = null; });
+        controls.addEventListener('start', () => {
+            cameraTween = null;
+            if (typeof setCameraMove === 'function' && cameraMoveIndex !== 0) setCameraMove(0);
+        });
+
+        // ─── Cinematic camera moves ───
+        const clamp01 = (v) => Math.max(0, Math.min(1, v));
+        const smoothEase = (u) => u * u * (3 - 2 * u);
+        const CAMERA_MOVES = [
+            { id: 'free', name: 'Free', apply: null },
+            {
+                id: 'orbit',
+                name: 'Slow Orbit',
+                apply: (t) => {
+                    const a = (2 * Math.PI * t) / 60;
+                    return { pos: [170 * Math.sin(a), 55, 170 * Math.cos(a)], target: [0, 0, 0] };
+                }
+            },
+            {
+                id: 'rise',
+                name: "Rise to God's Eye",
+                apply: (t, T) => {
+                    const u = smoothEase(clamp01(t / Math.max(0.001, T)));
+                    const r = 151 + (140 - 151) * u;
+                    const theta = 1.477 + (0.0001 - 1.477) * u;
+                    return { pos: [0, r * Math.cos(theta), r * Math.sin(theta)], target: [0, 0, 0] };
+                }
+            },
+            {
+                id: 'push',
+                name: 'Push In',
+                apply: (t, T) => {
+                    const u = smoothEase(clamp01(t / Math.max(0.001, T)));
+                    return { pos: [0, 80 + (22 - 80) * u, 240 + (70 - 240) * u], target: [0, 0, 0] };
+                }
+            },
+            {
+                id: 'drift',
+                name: 'Drift Across',
+                apply: (t, T) => {
+                    const u = clamp01(t / Math.max(0.001, T));
+                    return { pos: [-170 + 340 * u, 18, 110], target: [-40 + 80 * u, 0, 0] };
+                }
+            },
+            {
+                id: 'spiral',
+                name: 'Spiral Down',
+                apply: (t, T) => {
+                    const u = smoothEase(clamp01(t / Math.max(0.001, T)));
+                    const a = 1.5 * Math.PI * u;
+                    const r = 40 + 125 * u;
+                    const h = 150 - 134 * u;
+                    return { pos: [r * Math.sin(a), h, r * Math.cos(a)], target: [0, 0, 0] };
+                }
+            }
+        ];
+        let cameraMoveIndex = 0;
+        let cameraMoveStartMs = 0;
+        function setCameraMove(index) {
+            cameraMoveIndex = ((index % CAMERA_MOVES.length) + CAMERA_MOVES.length) % CAMERA_MOVES.length;
+            cameraMoveStartMs = performance.now();
+            if (cameraMoveIndex !== 0) cameraTween = null;
+            const move = CAMERA_MOVES[cameraMoveIndex];
+            if (typeof setTileLabel === 'function') setTileLabel('camera-move', `Move: ${move.name}`);
+            return move;
+        }
+        function cycleCameraMove() { return setCameraMove(cameraMoveIndex + 1); }
+        function applyCameraMove(nowMs) {
+            const move = CAMERA_MOVES[cameraMoveIndex];
+            if (!move || !move.apply) return;
+            let t, T;
+            if (replay && replay.active) {
+                t = Math.max(0, (nowMs - replay.startMs) / 1000);
+                T = Math.max(0.001, replay.take.duration || 1);
+            } else {
+                t = Math.max(0, (nowMs - cameraMoveStartMs) / 1000);
+                T = 45;
+            }
+            const pose = move.apply(t, T);
+            camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+            controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+        }
 
         // Performance monitor (press P to toggle, Shift+P to log report)
         const stats = new Stats();
@@ -564,6 +646,7 @@
             const dist = newPos.distanceTo(newTarget);
             if (dist < 5 || dist > 800) return false;
             cameraTween = null;
+            if (typeof setCameraMove === 'function' && cameraMoveIndex !== 0) setCameraMove(0);
             camera.position.copy(newPos);
             controls.target.copy(newTarget);
             controls.update();
@@ -583,6 +666,12 @@
             damping: 0.02217,
             boundaryType: 'fixed'
         });
+        const rawPhysicsReset = physics.reset.bind(physics);
+        let physicsResetCount = 0;
+        physics.reset = () => {
+            physicsResetCount++;
+            rawPhysicsReset();
+        };
 
         // Initialize UI variables on window for D3 binding
         window.waveSpeed = physics.waveSpeed;
@@ -598,6 +687,7 @@
         // Note: we just use window.actuatorGain above instead of a duplicate local variable
         let actuators = [];
         let collectors = [];
+        let nextActuatorId = 1;
         let audioEnabled = false;
         let demoMode = false;
         let audioContext = null;
@@ -684,6 +774,7 @@
         // Actuator class — curved sphere surface coupled directly to full-resolution grid
         class Actuator {
             constructor(x, y, channel = 'mono') {
+                this.id = nextActuatorId++;
                 this.x = x;
                 this.y = y;
                 this.updateGridCoords();
@@ -740,11 +831,13 @@
                 this.glueState = null;
             }
 
-            apply() {
+            apply(recordedDisp) {
                 let targetDisp = 0;
                 let isDemo = false;
 
-                if (demoMode) {
+                if (recordedDisp !== undefined) {
+                    targetDisp = recordedDisp;
+                } else if (demoMode) {
                     isDemo = true;
                     const t = performance.now() * 0.001;
                     targetDisp = Math.sin(t * 2.2 + this.demoPhase) * 0.42 * (window.actuatorGain / 15.0);
@@ -904,6 +997,8 @@
         }
 
         function stopAndClearAll() {
+            if (typeof stopReplay === 'function') stopReplay();
+            if (typeof isRecording !== 'undefined' && isRecording && typeof stopRecording === 'function') stopRecording();
             demoMode = false;
             if (loopAudioElement) {
                 loopAudioElement.pause();
@@ -964,8 +1059,8 @@
             updateToggleStates();
         }
 
-        function cycleCoupling() {
-            couplingModeIndex = (couplingModeIndex + 1) % COUPLING_MODES.length;
+        function setCouplingIndex(index) {
+            couplingModeIndex = ((index % COUPLING_MODES.length) + COUPLING_MODES.length) % COUPLING_MODES.length;
             actuators.forEach(a => { a.glueState = null; });
             const mode = COUPLING_MODES[couplingModeIndex];
             const btn = document.querySelector('#tile-coupling .coupling-btn');
@@ -977,8 +1072,12 @@
             return mode;
         }
 
-        function cycleBoundary() {
-            boundaryModeIndex = (boundaryModeIndex + 1) % BOUNDARY_MODES.length;
+        function cycleCoupling() {
+            return setCouplingIndex(couplingModeIndex + 1);
+        }
+
+        function setBoundaryIndex(index) {
+            boundaryModeIndex = ((index % BOUNDARY_MODES.length) + BOUNDARY_MODES.length) % BOUNDARY_MODES.length;
             const mode = BOUNDARY_MODES[boundaryModeIndex];
             physics.setBoundaryType(mode.id);
             const btn = document.querySelector('#tile-boundary .boundary-btn');
@@ -988,6 +1087,10 @@
             }
             setTileLabel('boundary', mode.label);
             return mode;
+        }
+
+        function cycleBoundary() {
+            return setBoundaryIndex(boundaryModeIndex + 1);
         }
 
         function cyclePalette() {
@@ -1138,8 +1241,12 @@
         }
 
         // Add actuator
-        function addActuator(x, y, channel = 'mono') {
+        function addActuator(x, y, channel = 'mono', forcedId) {
             const actuator = new Actuator(x, y, channel);
+            if (forcedId !== undefined) {
+                actuator.id = forcedId;
+                nextActuatorId = Math.max(nextActuatorId, forcedId + 1);
+            }
             actuators.push(actuator);
 
             const sphereMat = new THREE.MeshPhongMaterial({
@@ -1716,6 +1823,699 @@
         }
         // ─── End Synth Pad ────────────────────────────────────────────────
 
+        // ─── Takes: deterministic physics-input record, replay, save/load, video export ───
+        const TAKE_MAGIC = 'BRANETAKE1';
+        const CHANNEL_TO_CODE = { mono: 0, left: 1, right: 2 };
+        const CODE_TO_CHANNEL = ['mono', 'left', 'right'];
+
+        let isRecording = false;
+        let recState = null;
+        let currentTake = null;
+        let replay = null;
+        let isExportingVideo = false;
+        let exportStartMs = 0;
+        let lastTakeLabelMs = 0;
+        const labelFlashTimers = {};
+        const lastTileLabelText = {};
+
+        function fmtTakeTime(sec) {
+            const s = Math.max(0, Math.floor(sec));
+            return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+        }
+
+        function setTileLabelIfChanged(id, text) {
+            if (lastTileLabelText[id] === text) return;
+            lastTileLabelText[id] = text;
+            setTileLabel(id, text);
+        }
+
+        function flashTileLabel(id, text, revertText, ms = 1500) {
+            clearTimeout(labelFlashTimers[id]);
+            lastTileLabelText[id] = text;
+            setTileLabel(id, text);
+            labelFlashTimers[id] = setTimeout(() => {
+                lastTileLabelText[id] = revertText;
+                setTileLabel(id, revertText);
+            }, ms);
+        }
+
+        function packGridRows(rows, n) {
+            const stride = n + 1;
+            const out = new Float64Array(stride * stride);
+            for (let i = 0; i < stride; i++) {
+                out.set(rows[i], i * stride);
+            }
+            return out;
+        }
+
+        function unpackGridRows(flat, rows, n) {
+            const stride = n + 1;
+            for (let i = 0; i < stride; i++) {
+                rows[i].set(flat.subarray(i * stride, (i + 1) * stride));
+            }
+        }
+
+        function pickSupportedMime(list) {
+            if (typeof MediaRecorder === 'undefined') return '';
+            for (const m of list) {
+                try {
+                    if (MediaRecorder.isTypeSupported(m)) return m;
+                } catch (e) {}
+            }
+            return '';
+        }
+
+        function makeTakeStamp() {
+            const d = new Date();
+            const p = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+        }
+
+        function startRecording() {
+            if (replay && replay.active) stopReplay();
+            if (isRecording) return false;
+
+            // Reset glue layer so live and replay start identically
+            actuators.forEach(a => { a.glueState = null; });
+
+            const n = physics.gridSize;
+            const snapshotHeights = packGridRows(physics.heights, n);
+            const snapshotVelocities = packGridRows(physics.velocities, n);
+            const snapshotBalls = actuators.map(a => ({
+                id: a.id,
+                x: a.x,
+                y: a.y,
+                channel: a.channel,
+                prevDisp: a.prevDisp
+            }));
+
+            const t0Ms = performance.now();
+            const t0Sec = t0Ms / 1000;
+            recState = {
+                t0Ms,
+                t0Sec,
+                startResetCount: physicsResetCount,
+                snapshot: {
+                    gridSize: n,
+                    boundaryIndex: boundaryModeIndex,
+                    couplingIndex: couplingModeIndex,
+                    frozen: physics.frozen,
+                    balls: snapshotBalls
+                },
+                snapshotHeights,
+                snapshotVelocities,
+                frames: [],
+                frameCount: 0,
+                lastT: 0,
+                recorder: null,
+                audioChunks: [],
+                audioMime: '',
+                audioOffset: 0,
+                audioDone: Promise.resolve(null),
+                merger: null,
+                dest: null,
+                connectedL: null,
+                connectedR: null
+            };
+
+            // Optional compressed audio recording via analysers
+            try {
+                if (typeof MediaRecorder !== 'undefined') {
+                    if (!audioContext) audioContext = new AudioContext();
+                    if (audioContext.state === 'suspended') audioContext.resume();
+                    if (!leftAnalyser || !rightAnalyser) {
+                        leftAnalyser = audioContext.createAnalyser();
+                        leftAnalyser.fftSize = 256;
+                        leftAnalyser.smoothingTimeConstant = 0.3;
+                        rightAnalyser = audioContext.createAnalyser();
+                        rightAnalyser.fftSize = 256;
+                        rightAnalyser.smoothingTimeConstant = 0.3;
+                        leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                        rightAudioData = new Float32Array(rightAnalyser.fftSize);
+                    }
+                    const merger = audioContext.createChannelMerger(2);
+                    const dest = audioContext.createMediaStreamDestination();
+                    leftAnalyser.connect(merger, 0, 0);
+                    rightAnalyser.connect(merger, 0, 1);
+                    merger.connect(dest);
+                    recState.merger = merger;
+                    recState.dest = dest;
+                    recState.connectedL = leftAnalyser;
+                    recState.connectedR = rightAnalyser;
+
+                    const mime = pickSupportedMime(['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']);
+                    const recorder = mime ? new MediaRecorder(dest.stream, { mimeType: mime }) : new MediaRecorder(dest.stream);
+                    recState.audioMime = recorder.mimeType || mime || 'audio/webm';
+                    recState.recorder = recorder;
+                    recorder.addEventListener('dataavailable', (e) => {
+                        if (e.data && e.data.size > 0 && recState) {
+                            recState.audioChunks.push(e.data);
+                        }
+                    });
+                    recorder.addEventListener('start', () => {
+                        if (recState) {
+                            recState.audioOffset = (performance.now() / 1000) - recState.t0Sec;
+                        }
+                    });
+                    const chunksRef = recState.audioChunks;
+                    const mimeRef = recState.audioMime;
+                    recState.audioDone = new Promise((resolve) => {
+                        recorder.addEventListener('stop', () => {
+                            try { merger.disconnect(); } catch (e) {}
+                            if (chunksRef.length > 0) {
+                                resolve(new Blob(chunksRef, { type: mimeRef }));
+                            } else {
+                                resolve(null);
+                            }
+                        }, { once: true });
+                    });
+                    recorder.start();
+                }
+            } catch (e) {
+                console.warn('Take audio recorder unavailable; recording math only:', e);
+                recState.recorder = null;
+                recState.audioDone = Promise.resolve(null);
+            }
+
+            isRecording = true;
+            setTileLabelIfChanged('take-record', 'Recording 0:00');
+            updateToggleStates();
+            return true;
+        }
+
+        function recordFrame() {
+            if (!isRecording || !recState) return;
+            // Reconnect if tab capture replaced analysers
+            if (recState.merger && leftAnalyser && rightAnalyser) {
+                if (recState.connectedL !== leftAnalyser) {
+                    try { leftAnalyser.connect(recState.merger, 0, 0); } catch (e) {}
+                    recState.connectedL = leftAnalyser;
+                }
+                if (recState.connectedR !== rightAnalyser) {
+                    try { rightAnalyser.connect(recState.merger, 0, 1); } catch (e) {}
+                    recState.connectedR = rightAnalyser;
+                }
+            }
+
+            const t = (performance.now() - recState.t0Ms) / 1000;
+            const buf = recState.frames;
+            const resetCount = physicsResetCount - recState.startResetCount;
+            buf.push(
+                t,
+                Number(window.waveSpeed),
+                Number(window.damping),
+                couplingModeIndex,
+                boundaryModeIndex,
+                physics.frozen ? 1 : 0,
+                physics.gridSize,
+                resetCount,
+                actuators.length
+            );
+            for (let i = 0; i < actuators.length; i++) {
+                const a = actuators[i];
+                buf.push(a.id, a.x, a.y, CHANNEL_TO_CODE[a.channel] ?? 0, a.lastDisplacement);
+            }
+            recState.frameCount++;
+            recState.lastT = t;
+        }
+
+        function stopRecording() {
+            if (!isRecording || !recState) return null;
+            isRecording = false;
+            const r = recState;
+            recState = null;
+
+            const n = physics.gridSize;
+            const take = {
+                version: 1,
+                created: new Date().toISOString(),
+                duration: r.lastT,
+                frameCount: r.frameCount,
+                snapshot: r.snapshot,
+                snapshotHeights: r.snapshotHeights,
+                snapshotVelocities: r.snapshotVelocities,
+                frames: new Float64Array(r.frames),
+                audioOffset: r.audioOffset,
+                audioMime: r.audioMime,
+                audioBlob: null,
+                _endHeights: packGridRows(physics.heights, n),
+                _endVelocities: packGridRows(physics.velocities, n),
+                _audioReady: Promise.resolve(null)
+            };
+
+            if (r.recorder && r.recorder.state !== 'inactive') {
+                take._audioReady = r.audioDone.then((blob) => {
+                    take.audioBlob = blob;
+                    take.audioOffset = r.audioOffset;
+                    if (blob && blob.type) take.audioMime = blob.type;
+                    return blob;
+                });
+                try {
+                    r.recorder.stop();
+                } catch (e) {
+                    take._audioReady = Promise.resolve(null);
+                }
+            }
+
+            currentTake = take;
+            setTileLabelIfChanged('take-record', 'Record');
+            updateToggleStates();
+            return take;
+        }
+
+        function toggleRecord() {
+            if (isRecording) return stopRecording();
+            return startRecording();
+        }
+
+        function startReplay(take = currentTake, opts = {}) {
+            if (!take || !take.frames || take.frameCount <= 0) {
+                flashTileLabel('take-replay', 'No take yet', 'Replay');
+                return false;
+            }
+            if (isRecording) stopRecording();
+            if (replay && replay.active) stopReplay();
+
+            const snap = take.snapshot;
+            clearActuators();
+            if (snap.gridSize !== gridSize) {
+                rebuildMesh(snap.gridSize);
+            }
+            setBoundaryIndex(snap.boundaryIndex);
+            setCouplingIndex(snap.couplingIndex);
+            physics.setFrozen(Boolean(snap.frozen));
+            unpackGridRows(take.snapshotHeights, physics.heights, snap.gridSize);
+            unpackGridRows(take.snapshotVelocities, physics.velocities, snap.gridSize);
+            physics.clearDriven();
+
+            for (const b of snap.balls) {
+                const a = addActuator(b.x, b.y, b.channel, b.id);
+                a.prevDisp = b.prevDisp || 0;
+                a.glueState = null;
+            }
+            updateMeshFromPhysics();
+            actuators.forEach(a => a.updateVisual());
+
+            // Optional take audio playback (never routed into analysers)
+            let audioEl = null;
+            let audioUrl = null;
+            let audioSrc = null;
+            let audioTimer = null;
+            if (take.audioBlob && take.audioBlob.size > 0) {
+                try {
+                    if (!audioContext) audioContext = new AudioContext();
+                    if (audioContext.state === 'suspended') audioContext.resume();
+                    audioUrl = URL.createObjectURL(take.audioBlob);
+                    audioEl = new Audio(audioUrl);
+                    audioSrc = audioContext.createMediaElementSource(audioEl);
+                    audioSrc.connect(audioContext.destination);
+                    if (opts.audioDest) {
+                        audioSrc.connect(opts.audioDest);
+                    }
+                    const offset = Number(take.audioOffset || 0);
+                    if (offset < 0) {
+                        audioEl.currentTime = -offset;
+                        audioEl.play().catch(() => {});
+                    } else {
+                        audioTimer = setTimeout(() => {
+                            if (replay && replay.active && replay.audioEl === audioEl) {
+                                audioEl.play().catch(() => {});
+                            }
+                        }, Math.round(offset * 1000));
+                    }
+                } catch (e) {
+                    console.warn('Take audio playback failed:', e);
+                }
+            }
+
+            const startMs = performance.now();
+            replay = {
+                active: true,
+                take,
+                cursor: 0,
+                framesDone: 0,
+                lastResetCount: 0,
+                startMs,
+                audioEl,
+                audioUrl,
+                audioSrc,
+                audioTimer,
+                onEnd: typeof opts.onEnd === 'function' ? opts.onEnd : null
+            };
+            cameraMoveStartMs = startMs;
+            setTileLabelIfChanged('take-replay', 'Replaying 0:00');
+            updateToggleStates();
+            return true;
+        }
+
+        function finishReplay() {
+            if (!replay) return;
+            const r = replay;
+            replay = null;
+            if (r.audioTimer) clearTimeout(r.audioTimer);
+            if (r.audioEl) {
+                try { r.audioEl.pause(); } catch (e) {}
+            }
+            if (r.audioSrc) {
+                try { r.audioSrc.disconnect(); } catch (e) {}
+            }
+            if (r.audioUrl) {
+                try { URL.revokeObjectURL(r.audioUrl); } catch (e) {}
+            }
+            setTileLabelIfChanged('take-replay', 'Replay');
+            updateToggleStates();
+            if (r.onEnd) r.onEnd();
+        }
+
+        function stopReplay() {
+            if (!replay || !replay.active) return;
+            finishReplay();
+        }
+
+        function toggleReplay() {
+            if (replay && replay.active) {
+                stopReplay();
+                return false;
+            }
+            return startReplay(currentTake);
+        }
+
+        function stepReplay(nowMs) {
+            if (!replay || !replay.active) return;
+            const r = replay;
+            const data = r.take.frames;
+            const total = r.take.frameCount;
+            const elapsed = (nowMs - r.startMs) / 1000;
+            let stepped = false;
+
+            while (r.framesDone < total && r.cursor < data.length) {
+                const ft = data[r.cursor];
+                if (ft > elapsed) break;
+
+                const fWaveSpeed = data[r.cursor + 1];
+                const fDamping = data[r.cursor + 2];
+                const fCoupling = Math.round(data[r.cursor + 3]);
+                const fBoundary = Math.round(data[r.cursor + 4]);
+                const fFrozen = data[r.cursor + 5] >= 0.5;
+                const fGridSize = Math.round(data[r.cursor + 6]);
+                const fResetCount = Math.round(data[r.cursor + 7]);
+                const nBalls = Math.round(data[r.cursor + 8]);
+                r.cursor += 9;
+
+                if (fGridSize !== gridSize) rebuildMesh(fGridSize);
+                if (fBoundary !== boundaryModeIndex) setBoundaryIndex(fBoundary);
+                if (fCoupling !== couplingModeIndex) setCouplingIndex(fCoupling);
+                physics.setFrozen(fFrozen);
+                if (fResetCount > r.lastResetCount) {
+                    rawPhysicsReset();
+                    r.lastResetCount = fResetCount;
+                }
+                physics.waveSpeed = fWaveSpeed;
+                physics.damping = fDamping;
+
+                // Sync balls and preserve exact ordering
+                const byId = new Map(actuators.map(a => [a.id, a]));
+                const ordered = [];
+                const disps = [];
+                const keepIds = new Set();
+                for (let k = 0; k < nBalls; k++) {
+                    const id = Math.round(data[r.cursor]);
+                    const x = data[r.cursor + 1];
+                    const y = data[r.cursor + 2];
+                    const ch = CODE_TO_CHANNEL[Math.round(data[r.cursor + 3])] || 'mono';
+                    const disp = data[r.cursor + 4];
+                    r.cursor += 5;
+
+                    keepIds.add(id);
+                    let act = byId.get(id);
+                    if (!act) {
+                        act = addActuator(x, y, ch, id);
+                    }
+                    ordered.push(act);
+                    disps.push(disp);
+                }
+                let removed = false;
+                for (const a of actuators) {
+                    if (!keepIds.has(a.id)) {
+                        if (a.visual) scene.remove(a.visual);
+                        removed = true;
+                    }
+                }
+                actuators = ordered;
+                if (removed) updateMiniMembrane();
+
+                physics.clearDriven();
+                if (!physics.frozen) {
+                    for (let k = 0; k < actuators.length; k++) {
+                        actuators[k].apply(disps[k]);
+                    }
+                }
+                physics.updatePhysics();
+                r.framesDone++;
+                stepped = true;
+            }
+
+            if (stepped) {
+                updateMeshFromPhysics();
+                for (let k = 0; k < actuators.length; k++) {
+                    actuators[k].updateVisual();
+                }
+            }
+
+            if (r.framesDone >= total) {
+                finishReplay();
+            }
+        }
+
+        async function gzipBytes(bytes) {
+            if (typeof CompressionStream === 'undefined') return { data: bytes, gzipped: false };
+            const cs = new CompressionStream('gzip');
+            const writer = cs.writable.getWriter();
+            writer.write(bytes);
+            writer.close();
+            const buf = await new Response(cs.readable).arrayBuffer();
+            return { data: new Uint8Array(buf), gzipped: true };
+        }
+
+        async function gunzipBytes(bytes) {
+            const ds = new DecompressionStream('gzip');
+            const writer = ds.writable.getWriter();
+            writer.write(bytes);
+            writer.close();
+            const buf = await new Response(ds.readable).arrayBuffer();
+            return new Uint8Array(buf);
+        }
+
+        async function encodeTake(take = currentTake) {
+            if (!take) throw new Error('No take to encode');
+            if (take._audioReady) {
+                try { await take._audioReady; } catch (e) {}
+            }
+
+            const snapCombined = new Float64Array(take.snapshotHeights.length + take.snapshotVelocities.length);
+            snapCombined.set(take.snapshotHeights, 0);
+            snapCombined.set(take.snapshotVelocities, take.snapshotHeights.length);
+            const snapRaw = new Uint8Array(snapCombined.buffer, snapCombined.byteOffset, snapCombined.byteLength);
+            const framesRaw = new Uint8Array(take.frames.buffer, take.frames.byteOffset, take.frames.byteLength);
+
+            const snapComp = await gzipBytes(snapRaw);
+            const framesComp = await gzipBytes(framesRaw);
+            const useGzip = snapComp.gzipped && framesComp.gzipped;
+            const snapOut = useGzip ? snapComp.data : snapRaw;
+            const framesOut = useGzip ? framesComp.data : framesRaw;
+            const audioOut = take.audioBlob ? new Uint8Array(await take.audioBlob.arrayBuffer()) : new Uint8Array(0);
+
+            const headerObj = {
+                version: 1,
+                created: take.created,
+                duration: take.duration,
+                frameCount: take.frameCount,
+                snapshot: take.snapshot,
+                audioOffset: take.audioOffset || 0,
+                audioMime: take.audioMime || '',
+                gzip: useGzip,
+                snapshotBytes: snapOut.byteLength,
+                framesBytes: framesOut.byteLength,
+                audioBytes: audioOut.byteLength
+            };
+            const headerBytes = new TextEncoder().encode(JSON.stringify(headerObj));
+            const magicBytes = new TextEncoder().encode(TAKE_MAGIC);
+            const lenBytes = new Uint8Array(4);
+            new DataView(lenBytes.buffer).setUint32(0, headerBytes.byteLength, true);
+
+            return new Blob([magicBytes, lenBytes, headerBytes, snapOut, framesOut, audioOut], {
+                type: 'application/octet-stream'
+            });
+        }
+
+        async function decodeTake(arrayBuffer) {
+            const bytes = new Uint8Array(arrayBuffer);
+            const magic = new TextDecoder().decode(bytes.subarray(0, TAKE_MAGIC.length));
+            if (magic !== TAKE_MAGIC) throw new Error('Invalid .brane-take file magic');
+            let off = TAKE_MAGIC.length;
+            const headerLen = new DataView(bytes.buffer, bytes.byteOffset + off, 4).getUint32(0, true);
+            off += 4;
+            const header = JSON.parse(new TextDecoder().decode(bytes.subarray(off, off + headerLen)));
+            off += headerLen;
+
+            let snapBytes = bytes.subarray(off, off + header.snapshotBytes);
+            off += header.snapshotBytes;
+            let frameBytes = bytes.subarray(off, off + header.framesBytes);
+            off += header.framesBytes;
+            const audioBytes = bytes.subarray(off, off + header.audioBytes);
+
+            if (header.gzip) {
+                snapBytes = await gunzipBytes(snapBytes);
+                frameBytes = await gunzipBytes(frameBytes);
+            }
+            const snapAligned = new Uint8Array(snapBytes.byteLength);
+            snapAligned.set(snapBytes);
+            const framesAligned = new Uint8Array(frameBytes.byteLength);
+            framesAligned.set(frameBytes);
+
+            const snapF64 = new Float64Array(snapAligned.buffer);
+            const half = (header.snapshot.gridSize + 1) * (header.snapshot.gridSize + 1);
+            const snapshotHeights = snapF64.slice(0, half);
+            const snapshotVelocities = snapF64.slice(half, half * 2);
+            const frames = new Float64Array(framesAligned.buffer);
+            const audioBlob = audioBytes.byteLength > 0
+                ? new Blob([audioBytes], { type: header.audioMime || 'audio/webm' })
+                : null;
+
+            return {
+                version: header.version,
+                created: header.created,
+                duration: header.duration,
+                frameCount: header.frameCount,
+                snapshot: header.snapshot,
+                snapshotHeights,
+                snapshotVelocities,
+                frames,
+                audioOffset: header.audioOffset || 0,
+                audioMime: header.audioMime || '',
+                audioBlob
+            };
+        }
+
+        async function saveTake() {
+            if (!currentTake) {
+                flashTileLabel('take-save', 'No take yet', 'Save Take');
+                return;
+            }
+            const blob = await encodeTake(currentTake);
+            const link = document.createElement('a');
+            link.download = `brane-take-${makeTakeStamp()}.brane-take`;
+            link.href = URL.createObjectURL(blob);
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+        }
+
+        function loadTake() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.brane-take';
+            input.onchange = async (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                try {
+                    const take = await decodeTake(await file.arrayBuffer());
+                    currentTake = take;
+                    flashTileLabel('take-load', `Loaded ${fmtTakeTime(take.duration)}`, 'Load Take', 2200);
+                } catch (err) {
+                    console.error('Failed to load take:', err);
+                    flashTileLabel('take-load', 'Load failed', 'Load Take', 2200);
+                }
+            };
+            input.click();
+        }
+
+        function exportTakeVideo(take = currentTake, opts = {}) {
+            const download = opts.download !== false;
+            return new Promise((resolve, reject) => {
+                if (!take || !take.frames || take.frameCount <= 0) {
+                    reject(new Error('No take to export'));
+                    return;
+                }
+                if (typeof MediaRecorder === 'undefined' || !renderer.domElement.captureStream) {
+                    reject(new Error('Video capture not supported in this browser'));
+                    return;
+                }
+
+                const videoStream = renderer.domElement.captureStream(60);
+                const tracks = [...videoStream.getVideoTracks()];
+                let audioDest = null;
+                if (take.audioBlob && take.audioBlob.size > 0) {
+                    try {
+                        if (!audioContext) audioContext = new AudioContext();
+                        if (audioContext.state === 'suspended') audioContext.resume();
+                        audioDest = audioContext.createMediaStreamDestination();
+                        tracks.push(...audioDest.stream.getAudioTracks());
+                    } catch (e) {}
+                }
+
+                const combined = new MediaStream(tracks);
+                const mime = pickSupportedMime([
+                    'video/webm;codecs=vp9,opus',
+                    'video/webm;codecs=vp8,opus',
+                    'video/webm',
+                    'video/mp4'
+                ]);
+                const recorder = mime ? new MediaRecorder(combined, { mimeType: mime }) : new MediaRecorder(combined);
+                const outMime = recorder.mimeType || mime || 'video/webm';
+                const chunks = [];
+                recorder.addEventListener('dataavailable', (e) => {
+                    if (e.data && e.data.size > 0) chunks.push(e.data);
+                });
+                recorder.addEventListener('stop', () => {
+                    isExportingVideo = false;
+                    setTileLabelIfChanged('take-export', 'Export Video');
+                    const blob = new Blob(chunks, { type: outMime });
+                    if (download) {
+                        const ext = outMime.includes('mp4') ? 'mp4' : 'webm';
+                        const link = document.createElement('a');
+                        link.download = `brane-take-${makeTakeStamp()}.${ext}`;
+                        link.href = URL.createObjectURL(blob);
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+                    }
+                    resolve(blob);
+                }, { once: true });
+
+                isExportingVideo = true;
+                exportStartMs = performance.now();
+                setTileLabelIfChanged('take-export', 'Exporting 0:00');
+                recorder.start();
+                startReplay(take, {
+                    audioDest,
+                    onEnd: () => {
+                        setTimeout(() => {
+                            try {
+                                if (recorder.state !== 'inactive') recorder.stop();
+                            } catch (e) {
+                                isExportingVideo = false;
+                                setTileLabelIfChanged('take-export', 'Export Video');
+                                reject(e);
+                            }
+                        }, 250);
+                    }
+                });
+            });
+        }
+
+        function exportVideo() {
+            if (!currentTake) {
+                flashTileLabel('take-export', 'No take yet', 'Export Video');
+                return;
+            }
+            if (isExportingVideo) return;
+            exportTakeVideo(currentTake, { download: true }).catch((err) => {
+                console.error('Export video failed:', err);
+                isExportingVideo = false;
+                flashTileLabel('take-export', 'Export failed', 'Export Video', 2200);
+            });
+        }
+        // ─── End Takes ────────────────────────────────────────────────────
+
         // Update audio data from stereo channels
         function updateAudioData() {
             if (audioEnabled && leftAnalyser && rightAnalyser && leftAudioData && rightAudioData) {
@@ -2004,29 +2804,54 @@
             lastFrameTime = now;
             stats.update();
 
-            physics.clearDriven();
+            if (replay && replay.active) {
+                stepReplay(now);
+            } else {
+                physics.clearDriven();
 
-            // Update audio data
-            updateAudioData();
+                // Update audio data
+                updateAudioData();
 
-            // Update audio visualizers on tiles
-            updateAudioVisualizers();
+                // Update audio visualizers on tiles
+                updateAudioVisualizers();
 
-            // Couple actuators to membrane
-            actuators.forEach(actuator => {
-                actuator.apply();
-            });
+                // Couple actuators to membrane (paused while frozen so balls do not dent a held sheet)
+                if (!physics.frozen) {
+                    actuators.forEach(actuator => {
+                        actuator.apply();
+                    });
+                }
 
-            updatePhysics();
+                if (isRecording) recordFrame();
 
-            // Update actuator sphere visuals using post-step membrane heights
-            actuators.forEach(actuator => {
-                actuator.updateVisual();
-            });
+                updatePhysics();
+
+                // Update actuator sphere visuals using post-step membrane heights
+                actuators.forEach(actuator => {
+                    actuator.updateVisual();
+                });
+            }
+
+            if (now - lastTakeLabelMs >= 250) {
+                lastTakeLabelMs = now;
+                if (isRecording && recState) {
+                    setTileLabelIfChanged('take-record', `Recording ${fmtTakeTime((now - recState.t0Ms) / 1000)}`);
+                }
+                if (replay && replay.active) {
+                    setTileLabelIfChanged('take-replay', `Replaying ${fmtTakeTime((now - replay.startMs) / 1000)}`);
+                }
+                if (isExportingVideo) {
+                    setTileLabelIfChanged('take-export', `Exporting ${fmtTakeTime((now - exportStartMs) / 1000)}`);
+                }
+            }
 
             material.uniforms.time.value = now * 0.001;
 
-            stepCameraTween(now);
+            if (cameraMoveIndex !== 0) {
+                applyCameraMove(now);
+            } else {
+                stepCameraTween(now);
+            }
             controls.update();
             renderer.render(scene, camera);
         }
@@ -2068,6 +2893,12 @@
                 'place-center':     'Ball: Center',
                 'place-corners':    'Balls: Corners',
                 'camera-view':      `View: ${CAMERA_VIEWS[cameraViewIndex].name}`,
+                'take-record':      'Record',
+                'take-replay':      'Replay',
+                'camera-move':      `Move: ${CAMERA_MOVES[cameraMoveIndex].name}`,
+                'take-save':        'Save Take',
+                'take-load':        'Load Take',
+                'take-export':      'Export Video',
                 'synth-pad':        'Synth Pad',
                 'keyboard':         'Synth Keys'
             };
@@ -2107,6 +2938,12 @@
                 'place-center':     { x: 12,   y: 160 },
                 'place-corners':    { x: 12,   y: 262 },
                 'camera-view':      { x: 12,   y: 364 },
+                'take-record':      { x: 140,  y: 214 },
+                'take-replay':      { x: 216,  y: 214 },
+                'camera-move':      { x: 292,  y: 214 },
+                'take-save':        { x: 368,  y: 214 },
+                'take-load':        { x: 444,  y: 214 },
+                'take-export':      { x: 520,  y: 214 },
                 'synth-pad':        { x: 12,   y: Math.max(340, window.innerHeight - 200) },
                 'keyboard':         { x: Math.max(326, Math.round((window.innerWidth - 320) / 2)), y: Math.max(270, window.innerHeight - 130) }
             };
@@ -2369,6 +3206,14 @@
                 button.title = 'Put a ball centred on each corner (replaces balls)';
             } else if (tileData.action === 'cycleCameraView') {
                 button.title = 'Next camera view (keys 1-5 jump to views)';
+            } else if (tileData.action === 'cycleCameraMove') {
+                button.title = 'Next cinematic camera move';
+            } else if (tileData.action === 'saveTake') {
+                button.title = 'Save recorded take (.brane-take)';
+            } else if (tileData.action === 'loadTake') {
+                button.title = 'Load a .brane-take file';
+            } else if (tileData.action === 'exportVideo') {
+                button.title = 'Replay take and export video';
             }
 
             button.addEventListener('click', () => {
@@ -2394,6 +3239,14 @@
                     placeCornerBalls();
                 } else if (tileData.action === 'cycleCameraView') {
                     cycleCameraView();
+                } else if (tileData.action === 'cycleCameraMove') {
+                    cycleCameraMove();
+                } else if (tileData.action === 'saveTake') {
+                    saveTake();
+                } else if (tileData.action === 'loadTake') {
+                    loadTake();
+                } else if (tileData.action === 'exportVideo') {
+                    exportVideo();
                 } else if (tileData.action === 'exportHeightmap') {
                     exportHeightmap(true);
                 } else if (tileData.action === 'toggleFullscreen') {
@@ -2803,6 +3656,8 @@
             if (action === 'toggleWireframe') return material.wireframe;
             if (action === 'toggleFreeze') return physics.frozen;
             if (action === 'toggleLabels') return labelsVisible;
+            if (action === 'toggleRecord') return isRecording;
+            if (action === 'toggleReplay') return !!(replay && replay.active);
             return false;
         }
 
@@ -3336,6 +4191,16 @@
         window.setCameraView = setCameraView;
         window.cycleCameraView = cycleCameraView;
         window.zoomAtPointer = zoomAtPointer;
+        window.toggleRecord = toggleRecord;
+        window.toggleReplay = toggleReplay;
+        window.startRecording = startRecording;
+        window.stopRecording = stopRecording;
+        window.startReplay = startReplay;
+        window.stopReplay = stopReplay;
+        window.encodeTake = encodeTake;
+        window.decodeTake = decodeTake;
+        window.exportTakeVideo = exportTakeVideo;
+        window.setCameraMove = setCameraMove;
         window.resetMembrane = resetMembrane;
         window.keyboardNoteOn = keyboardNoteOn;
         window.keyboardNoteOff = keyboardNoteOff;
@@ -3355,6 +4220,10 @@
             getPalette: () => PALETTES[paletteIndex],
             getBallColor: () => BALL_COLORS[ballColorIndex],
             getCameraView: () => CAMERA_VIEWS[cameraViewIndex],
+            getCameraMove: () => CAMERA_MOVES[cameraMoveIndex],
+            getTake: () => currentTake,
+            isRecording: () => isRecording,
+            isReplaying: () => !!(replay && replay.active),
             isCameraGliding: () => !!cameraTween,
             getLabelsVisible: () => labelsVisible,
             setDemoMode: (v) => { demoMode = Boolean(v); updateToggleStates(); },

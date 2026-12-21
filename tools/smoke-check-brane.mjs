@@ -207,7 +207,7 @@ async function run() {
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas, all 27 tiles, and visible labels by default
+    // 1. Wait for WebGL canvas, all 33 tiles, and visible labels by default
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,7 +217,7 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
           const canvas = document.querySelector('#canvas-container canvas');
-          if (!dbg || !canvas || tiles.length < 27) return null;
+          if (!dbg || !canvas || tiles.length < 33) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
             const lbl = el.querySelector('.tile-label');
@@ -252,8 +252,8 @@ async function run() {
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 27 tiles');
-    assert.equal(layout.tileCount, 27);
+    assert.ok(layout, 'Timed out waiting for brane app and 33 tiles');
+    assert.equal(layout.tileCount, 33);
     assert.equal(layout.labelsVisible, true);
     assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
     assert.equal(layout.defaults.gridSize, 150);
@@ -716,6 +716,150 @@ async function run() {
     assert.ok(camRes.drift < 1.5, `Expected point under pointer drift < 1.5, got ${camRes.drift}`);
     assert.ok(camRes.targetX > 1, `Expected target to shift right toward pointer, got ${camRes.targetX}`);
 
+    // 5e. Record physics-input take, verify exact replay (<1e-12), gzip round-trip, camera move, video export, and Stop & Clear ending a recording
+    const takeRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+        const waitReplayDone = async (durSec) => {
+          const deadline = performance.now() + (durSec + 4) * 1000;
+          while (dbg.isReplaying()) {
+            if (performance.now() > deadline) throw new Error('Replay timed out');
+            await sleep(100);
+          }
+        };
+        const maxGridDiff = (rows, flat, n) => {
+          const stride = n + 1;
+          let maxD = 0;
+          for (let i = 0; i < stride; i++) {
+            for (let j = 0; j < stride; j++) {
+              const d = Math.abs(rows[i][j] - flat[i * stride + j]);
+              if (d > maxD) maxD = d;
+            }
+          }
+          return maxD;
+        };
+        const arraysEqual = (a, b) => {
+          if (a.length !== b.length) return false;
+          for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+          return true;
+        };
+
+        // 1. Record 1.5 s live centre-ball demo
+        document.querySelector('#tile-clear-all .param-visual > div').click();
+        document.querySelector('#tile-place-center .param-visual > div').click();
+        dbg.setDemoMode(true);
+        window.damping = 0.02217;
+        document.querySelector('#tile-take-record .param-visual > div').click();
+        await sleep(1500);
+        document.querySelector('#tile-take-record .param-visual > div').click();
+        const stillRecording = dbg.isRecording();
+        const take = dbg.getTake();
+
+        // 2. Exact replay (measure inside onEnd before subsequent live frames advance)
+        dbg.setDemoMode(false);
+        const n = take.snapshot.gridSize;
+        let maxHeightDiff = Infinity, maxVelDiff = Infinity;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Replay timed out')), (take.duration + 4) * 1000);
+          window.startReplay(take, {
+            onEnd: () => {
+              clearTimeout(timer);
+              maxHeightDiff = maxGridDiff(dbg.physics.heights, take._endHeights, n);
+              maxVelDiff = maxGridDiff(dbg.physics.velocities, take._endVelocities, n);
+              resolve();
+            }
+          });
+        });
+
+        // 3. Binary encode/decode round-trip + exact replay of decoded take
+        const blob = await window.encodeTake(take);
+        const t2 = await window.decodeTake(await blob.arrayBuffer());
+        const framesEqual = arraysEqual(take.frames, t2.frames);
+        const snapHEqual = arraysEqual(take.snapshotHeights, t2.snapshotHeights);
+        const snapVEqual = arraysEqual(take.snapshotVelocities, t2.snapshotVelocities);
+        let maxDecodedHeightDiff = Infinity, maxDecodedVelDiff = Infinity;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Decoded replay timed out')), (t2.duration + 4) * 1000);
+          window.startReplay(t2, {
+            onEnd: () => {
+              clearTimeout(timer);
+              maxDecodedHeightDiff = maxGridDiff(dbg.physics.heights, take._endHeights, n);
+              maxDecodedVelDiff = maxGridDiff(dbg.physics.velocities, take._endVelocities, n);
+              resolve();
+            }
+          });
+        });
+
+        // 4. Camera move (Slow Orbit) during replay, then cancelled by setCameraView
+        document.querySelector('#tile-camera-move .param-visual > div').click();
+        const moveAfterClick = dbg.getCameraMove().id;
+        window.startReplay(take);
+        await sleep(500);
+        const orbitRadius = Math.hypot(dbg.camera.position.x, dbg.camera.position.z);
+        const orbitY = dbg.camera.position.y;
+        window.stopReplay();
+        window.setCameraView(0, true);
+        const moveAfterView = dbg.getCameraMove().id;
+
+        // 5. Video export
+        const vb = await window.exportTakeVideo(take, { download: false });
+
+        // 6. Stop & Clear ends an active recording and preserves the take
+        window.startRecording();
+        await sleep(200);
+        document.querySelector('#tile-clear-all .param-visual > div').click();
+        const recAfterClear = dbg.isRecording();
+        const clearTakeFrames = dbg.getTake() ? dbg.getTake().frameCount : 0;
+
+        return {
+          stillRecording,
+          frameCount: take.frameCount,
+          duration: take.duration,
+          maxHeightDiff,
+          maxVelDiff,
+          framesEqual,
+          snapHEqual,
+          snapVEqual,
+          decodedFrameCount: t2.frameCount,
+          decodedDuration: t2.duration,
+          maxDecodedHeightDiff,
+          maxDecodedVelDiff,
+          takeBytes: blob.size,
+          takeBytesPerSecond: blob.size / take.duration,
+          moveAfterClick,
+          orbitRadius,
+          orbitY,
+          moveAfterView,
+          videoExportBytes: vb.size,
+          videoExportType: vb.type,
+          recAfterClear,
+          clearTakeFrames
+        };
+      })()`,
+    );
+    assert.equal(takeRes.stillRecording, false);
+    assert.ok(takeRes.frameCount > 40, `Expected >40 recorded frames, got ${takeRes.frameCount}`);
+    assert.ok(takeRes.duration > 1, `Expected duration > 1s, got ${takeRes.duration}`);
+    assert.ok(takeRes.maxHeightDiff < 1e-12, `Replay height drift too large: ${takeRes.maxHeightDiff}`);
+    assert.ok(takeRes.maxVelDiff < 1e-12, `Replay velocity drift too large: ${takeRes.maxVelDiff}`);
+    assert.equal(takeRes.framesEqual, true, 'Decoded frames must match recorded frames bit-for-bit');
+    assert.equal(takeRes.snapHEqual, true, 'Decoded snapshot heights must match bit-for-bit');
+    assert.equal(takeRes.snapVEqual, true, 'Decoded snapshot velocities must match bit-for-bit');
+    assert.equal(takeRes.decodedFrameCount, takeRes.frameCount);
+    assert.equal(takeRes.decodedDuration, takeRes.duration);
+    assert.ok(takeRes.maxDecodedHeightDiff < 1e-12, `Decoded replay height drift too large: ${takeRes.maxDecodedHeightDiff}`);
+    assert.ok(takeRes.maxDecodedVelDiff < 1e-12, `Decoded replay velocity drift too large: ${takeRes.maxDecodedVelDiff}`);
+    assert.equal(takeRes.moveAfterClick, 'orbit');
+    assert.ok(Math.abs(takeRes.orbitRadius - 170) < 1.5, `Expected orbit radius ~170, got ${takeRes.orbitRadius}`);
+    assert.ok(Math.abs(takeRes.orbitY - 55) < 1.5, `Expected orbit y ~55, got ${takeRes.orbitY}`);
+    assert.equal(takeRes.moveAfterView, 'free');
+    assert.ok(takeRes.videoExportBytes > 1000, `Expected exported video >1000 bytes, got ${takeRes.videoExportBytes}`);
+    assert.ok(takeRes.videoExportType.startsWith('video/'), `Expected video/* mime, got ${takeRes.videoExportType}`);
+    assert.equal(takeRes.recAfterClear, false);
+    assert.ok(takeRes.clearTakeFrames > 0);
+
     // 6. Visit oneDdemo/index.html and membrane-modes/demo.html with zero errors
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/oneDdemo/index.html` }, sessionId);
     await sleep(400);
@@ -749,6 +893,12 @@ async function run() {
           synthVoiceVerified: true,
           cameraViews: 5,
           zoomToPointerVerified: true,
+          takeFrames: takeRes.frameCount,
+          takeBytes: takeRes.takeBytes,
+          takeBytesPerSecond: Math.round(takeRes.takeBytesPerSecond),
+          replayExact: true,
+          videoExportBytes: takeRes.videoExportBytes,
+          cameraMoves: 6,
           freezeDiff: freezeCheck.maxFreezeDiff,
           resumeDiff: Number(freezeCheck.maxResumeDiff.toFixed(5)),
           heightmapSize: `${freezeCheck.hmWidth}x${freezeCheck.hmHeight}`,

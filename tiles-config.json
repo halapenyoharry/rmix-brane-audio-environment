@@ -243,6 +243,60 @@
       "color": "#f59e0b"
     },
     {
+      "id": "take-record",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleRecord",
+      "color": "#ef4444",
+      "icon": "●"
+    },
+    {
+      "id": "take-replay",
+      "type": "toggle",
+      "width": 60,
+      "height": 60,
+      "action": "toggleReplay",
+      "color": "#22d3ee",
+      "icon": "↺"
+    },
+    {
+      "id": "camera-move",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "cycleCameraMove",
+      "color": "#fbbf24",
+      "icon": "🎥"
+    },
+    {
+      "id": "take-save",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "saveTake",
+      "color": "#a3e635",
+      "icon": "💾"
+    },
+    {
+      "id": "take-load",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "loadTake",
+      "color": "#a3e635",
+      "icon": "📂"
+    },
+    {
+      "id": "take-export",
+      "type": "button",
+      "width": 60,
+      "height": 60,
+      "action": "exportVideo",
+      "color": "#f472b6",
+      "icon": "🎬"
+    },
+    {
       "id": "keyboard",
       "type": "keyboard",
       "width": 320,
