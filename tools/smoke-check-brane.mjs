@@ -8,7 +8,7 @@
  * 2. Centered actuator + demo mode produces both positive and negative signed membrane heights
  *    across the 100x100 mesh, and the 3D sphere visual.position.y matches worldRadius + h*20.
  * 3. Coupling tile cycles bonded -> glue -> mallet -> force -> bonded; Palette tile cycles all 6 palettes.
- * 4. Clicking a piano key on #tile-keyboard initializes AudioContext and plays a note cleanly.
+ * 4. Clicking a piano key on .brane-tile-keyboard initializes AudioContext and plays a note cleanly.
  * 5. Freeze tile freezes membrane heights across 10 frames; exportHeightmap(false) returns a 101x101
  *    non-uniform grayscale canvas; unfreezing resumes motion.
  * 6. oneDdemo/index.html and membrane-modes/demo.html load with 0 console/page errors.
@@ -215,8 +215,8 @@ async function run() {
         sessionId,
         `(() => {
           const dbg = window._braneDebug;
-          const tiles = Array.from(document.querySelectorAll('#controls-container .control-tile'));
-          const canvas = document.querySelector('#canvas-container canvas');
+          const tiles = Array.from(document.querySelectorAll('.brane-controls .control-tile'));
+          const canvas = document.querySelector('.brane-root canvas');
           if (!dbg || !canvas || tiles.length < 33) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
@@ -225,25 +225,26 @@ async function run() {
             const opacity = lbl ? getComputedStyle(lbl).opacity : '0';
             const text = lbl ? lbl.textContent.trim() : '';
             return {
-              id: el.id,
+              id: el.dataset.tile,
               left: r.left, top: r.top, right: r.right, bottom: r.bottom,
               labelOpacity: opacity, labelText: text,
               labelRect: lr ? { left: lr.left, top: lr.top, right: lr.right, bottom: lr.bottom } : null
             };
           });
-          const gainThumb = document.querySelector('#tile-gain .param-visual div div');
+          const gainThumb = document.querySelector('.brane-tile-gain .param-visual div div');
           return {
             tileCount: tiles.length,
             canvasW: canvas.width,
             canvasH: canvas.height,
             labelsVisible: dbg.getLabelsVisible(),
+            globalsAbsent: typeof window.THREE === 'undefined' && typeof window.d3 === 'undefined' && typeof window.Stats === 'undefined',
             defaults: {
               gridSize: dbg.physics.gridSize,
               wireframe: dbg.material.wireframe,
-              waveSpeed: window.waveSpeed,
-              damping: window.damping,
-              actuatorGain: window.actuatorGain,
-              ballOpacity: window.ballOpacity,
+              waveSpeed: dbg.params.waveSpeed,
+              damping: dbg.params.damping,
+              actuatorGain: dbg.params.actuatorGain,
+              ballOpacity: dbg.params.ballOpacity,
               gainThumbLeft: gainThumb ? gainThumb.style.left : null
             },
             rects
@@ -263,7 +264,8 @@ async function run() {
     assert.equal(layout.defaults.actuatorGain, 15);
     assert.ok(Math.abs(layout.defaults.ballOpacity - 0.68) < 1e-6);
     assert.equal(layout.defaults.gainThumbLeft, '50%');
-    const demoLoopTile = layout.rects.find(r => r.id === 'tile-demo-loops');
+    assert.equal(layout.globalsAbsent, true, 'window.THREE, window.d3, and window.Stats must be absent');
+    const demoLoopTile = layout.rects.find(r => r.id === 'demo-loops');
     assert.equal(demoLoopTile?.labelText, 'Demo: Kick');
 
     for (const r of layout.rects) {
@@ -298,8 +300,8 @@ async function run() {
     const labelToggleRes = await cdp.evalInPage(
       sessionId,
       `(async () => {
-        const btn = document.querySelector('#tile-labels .param-visual > div');
-        const lbl = document.querySelector('#tile-wave-speed .tile-label');
+        const btn = document.querySelector('.brane-tile-labels .param-visual > div');
+        const lbl = document.querySelector('.brane-tile-wave-speed .tile-label');
         btn.click();
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 500)));
         await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
@@ -359,7 +361,7 @@ async function run() {
     const couplingSeq = await cdp.evalInPage(
       sessionId,
       `(() => {
-        const btn = document.querySelector('#tile-coupling .coupling-btn');
+        const btn = document.querySelector('.brane-tile-coupling .coupling-btn');
         const seq = [window._braneDebug.getCouplingMode().id];
         for (let i = 0; i < 4; i++) {
           btn.click();
@@ -374,7 +376,7 @@ async function run() {
     const boundarySeq = await cdp.evalInPage(
       sessionId,
       `(() => {
-        const btn = document.querySelector('#tile-boundary .boundary-btn');
+        const btn = document.querySelector('.brane-tile-boundary .boundary-btn');
         const seq = [window._braneDebug.getBoundaryMode().id];
         for (let i = 0; i < 3; i++) {
           btn.click();
@@ -388,7 +390,7 @@ async function run() {
     const paletteSeq = await cdp.evalInPage(
       sessionId,
       `(() => {
-        const btn = document.querySelector('#tile-palette .palette-btn');
+        const btn = document.querySelector('.brane-tile-palette .palette-btn');
         const seq = [{ name: window._braneDebug.getPalette().name, spec: window._braneDebug.material.uniforms.useSpectrum.value }];
         for (let i = 0; i < 6; i++) {
           btn.click();
@@ -406,7 +408,7 @@ async function run() {
     const ballColorSeq = await cdp.evalInPage(
       sessionId,
       `(() => {
-        const btn = document.querySelector('#tile-ball-color .ball-color-btn');
+        const btn = document.querySelector('.brane-tile-ball-color .ball-color-btn');
         const seq = [window._braneDebug.getBallColor().id];
         for (let i = 0; i < 8; i++) {
           btn.click();
@@ -424,15 +426,15 @@ async function run() {
         const act = dbg.getActuators()[0];
         const mat = act.visual.material;
         const hexBefore = mat.color.getHexString();
-        document.querySelector('#tile-ball-color .ball-color-btn').click();
+        document.querySelector('.brane-tile-ball-color .ball-color-btn').click();
         const hexAfter = mat.color.getHexString();
-        window.ballOpacity = 0;
+        dbg.params.ballOpacity = 0;
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const hiddenAtZero = mat.visible === false && mat.opacity === 0;
-        window.ballOpacity = 0.5;
+        dbg.params.ballOpacity = 0.5;
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const halfOk = mat.visible === true && mat.opacity > 0.35 && mat.opacity <= 0.51;
-        window.ballOpacity = 0.68;
+        dbg.params.ballOpacity = 0.68;
         return { hexBefore, hexAfter, hiddenAtZero, halfOk };
       })()`,
     );
@@ -444,7 +446,7 @@ async function run() {
     const kbState = await cdp.evalInPage(
       sessionId,
       `(() => {
-        const whiteKey = document.querySelector('#tile-keyboard .white-key');
+        const whiteKey = document.querySelector('.brane-tile-keyboard .white-key');
         whiteKey.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
         whiteKey.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
         return {
@@ -463,7 +465,7 @@ async function run() {
         dbg.setDemoMode(true);
         await new Promise(r => setTimeout(r, 150));
 
-        const freezeBtn = document.querySelector('#tile-freeze .param-visual > div');
+        const freezeBtn = document.querySelector('.brane-tile-freeze .param-visual > div');
         freezeBtn.click();
         assertFrozen: if (!dbg.physics.frozen) return { frozen: false };
 
@@ -523,16 +525,16 @@ async function run() {
     assert.equal(freezeCheck.hmHeight, 151);
     assert.ok(freezeCheck.maxByte > freezeCheck.minByte, 'Exported heightmap must have non-uniform pixels');
 
-    // 5b. With damping=0, pressing X (#tile-clear-all) must stop demoMode, clear actuators, and flatten physics + mesh Z to 0
+    // 5b. With damping=0, pressing X (.brane-tile-clear-all) must stop demoMode, clear actuators, and flatten physics + mesh Z to 0
     const stopCheck = await cdp.evalInPage(
       sessionId,
       `(async () => {
         const dbg = window._braneDebug;
-        window.damping = 0;
+        dbg.params.damping = 0;
         dbg.setDemoMode(true);
         await new Promise(r => setTimeout(r, 150));
 
-        const clearBtn = document.querySelector('#tile-clear-all .param-visual > div');
+        const clearBtn = document.querySelector('.brane-tile-clear-all .param-visual > div');
         clearBtn.click();
         await new Promise(r => requestAnimationFrame(r));
 
@@ -560,7 +562,7 @@ async function run() {
       sessionId,
       `(() => {
         const dbg = window._braneDebug;
-        document.querySelector('#tile-place-center .param-visual > div').click();
+        document.querySelector('.brane-tile-place-center .param-visual > div').click();
         const acts = dbg.getActuators();
         return {
           count: acts.length,
@@ -582,12 +584,12 @@ async function run() {
       sessionId,
       `(async () => {
         const dbg = window._braneDebug;
-        document.querySelector('#tile-place-corners .param-visual > div').click();
+        document.querySelector('.brane-tile-place-corners .param-visual > div').click();
         const n = dbg.physics.gridSize;
         const placed = dbg.getActuators().map(a => ({
           x: a.x, y: a.y, channel: a.channel, gridXf: a.gridXf, gridYf: a.gridYf
         }));
-        window.damping = 0.02217;
+        dbg.params.damping = 0.02217;
         dbg.setDemoMode(true);
         for (let f = 0; f < 30; f++) {
           await new Promise(r => requestAnimationFrame(r));
@@ -629,17 +631,17 @@ async function run() {
       `(() => {
         const dbg = window._braneDebug;
         const defaultPatch = dbg.getSynthPatch();
-        const spans = Array.from(document.querySelectorAll('#tile-synth-pad .synth-wave span'));
+        const spans = Array.from(document.querySelectorAll('.brane-tile-synth-pad .synth-wave span'));
         const nextBtn = spans.find(s => s.textContent === '▶');
         nextBtn.click();
         const waveAfterClick = dbg.getSynthPatch().wave;
-        const pad = document.querySelector('#tile-synth-pad .synth-pad');
+        const pad = document.querySelector('.brane-tile-synth-pad .synth-pad');
         pad.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
         const onState = dbg.getSynthState();
         pad.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
         const offState = dbg.getSynthState();
         pad.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        document.querySelector('#tile-clear-all .param-visual > div').click();
+        document.querySelector('.brane-tile-clear-all .param-visual > div').click();
         const afterClear = dbg.getSynthState();
         return { defaultPatch, waveAfterClick, onState, offState, afterClear };
       })()`,
@@ -666,10 +668,11 @@ async function run() {
       sessionId,
       `(async () => {
         const dbg = window._braneDebug;
-        document.querySelector('#tile-camera-view .param-visual > div').click();
+        const THREE = dbg.THREE;
+        document.querySelector('.brane-tile-camera-view .param-visual > div').click();
         await new Promise(r => setTimeout(r, 900));
         const view = dbg.getCameraView();
-        const label = document.querySelector('#tile-camera-view .tile-label').textContent.trim();
+        const label = document.querySelector('.brane-tile-camera-view .tile-label').textContent.trim();
         const gliding = dbg.isCameraGliding();
         const topPos = { x: dbg.camera.position.x, y: dbg.camera.position.y, z: dbg.camera.position.z };
         const topTarget = { x: dbg.controls.target.x, y: dbg.controls.target.y, z: dbg.controls.target.z };
@@ -747,13 +750,13 @@ async function run() {
         };
 
         // 1. Record 1.5 s live centre-ball demo
-        document.querySelector('#tile-clear-all .param-visual > div').click();
-        document.querySelector('#tile-place-center .param-visual > div').click();
+        document.querySelector('.brane-tile-clear-all .param-visual > div').click();
+        document.querySelector('.brane-tile-place-center .param-visual > div').click();
         dbg.setDemoMode(true);
-        window.damping = 0.02217;
-        document.querySelector('#tile-take-record .param-visual > div').click();
+        dbg.params.damping = 0.02217;
+        document.querySelector('.brane-tile-take-record .param-visual > div').click();
         await sleep(1500);
-        document.querySelector('#tile-take-record .param-visual > div').click();
+        document.querySelector('.brane-tile-take-record .param-visual > div').click();
         const stillRecording = dbg.isRecording();
         const take = dbg.getTake();
 
@@ -793,7 +796,7 @@ async function run() {
         });
 
         // 4. Camera move (Slow Orbit) during replay, then cancelled by setCameraView
-        document.querySelector('#tile-camera-move .param-visual > div').click();
+        document.querySelector('.brane-tile-camera-move .param-visual > div').click();
         const moveAfterClick = dbg.getCameraMove().id;
         window.startReplay(take);
         await sleep(500);
@@ -809,7 +812,7 @@ async function run() {
         // 6. Stop & Clear ends an active recording and preserves the take
         window.startRecording();
         await sleep(200);
-        document.querySelector('#tile-clear-all .param-visual > div').click();
+        document.querySelector('.brane-tile-clear-all .param-visual > div').click();
         const recAfterClear = dbg.isRecording();
         const clearTakeFrames = dbg.getTake() ? dbg.getTake().frameCount : 0;
 
@@ -883,6 +886,7 @@ async function run() {
       JSON.stringify(
         {
           ok: true,
+          moduleHosted: true,
           tileCount: layout.tileCount,
           overlaps: overlaps.length,
           labelOverlaps: labelOverlaps.length,

@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const { MembranePhysics } = require('../membrane-physics-core.js');
+import { MembranePhysics } from '../src/brane/physics.js';
 
 test('silence stability: 200 steps with displacement=0 stays exact zero in all four coupling modes', () => {
     for (const mode of ['bonded', 'glue', 'mallet', 'force']) {

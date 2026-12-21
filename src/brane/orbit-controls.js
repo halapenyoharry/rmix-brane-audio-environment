@@ -1,7 +1,7 @@
-( function () {
+import * as THREE from 'three';
 
 	// OrbitControls for Three.js r150
-	class OrbitControls {
+	export class OrbitControls {
 
 		constructor( object, domElement ) {
 
@@ -755,8 +755,3 @@
 
 	}
 
-	// Export to THREE namespace
-	window.THREE = window.THREE || {};
-	window.THREE.OrbitControls = OrbitControls;
-
-} )();

@@ -9,7 +9,7 @@
  * - Proper cleanup
  */
 
-class MicrophoneInput {
+export class MicrophoneInput {
     constructor(audioContext) {
         this.context = audioContext;
         this.stream = null;
@@ -102,9 +102,4 @@ class MicrophoneInput {
                 label: d.label || `Microphone ${d.deviceId.substring(0, 8)}`
             }));
     }
-}
-
-// Export for module use
-if (typeof module !== 'undefined' && module.exports) {
-    module.exports = MicrophoneInput;
 }

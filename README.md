@@ -69,7 +69,7 @@ python3 -m http.server 8765
 
 Open `http://127.0.0.1:8765/brane-with-collectors-websocket.html` in Chrome or Firefox.
 
-The app must be served over HTTP — `file://` won't work due to ES module and Web Audio API restrictions.
+The app must be served over HTTP — `file://` won't work due to ES module and Web Audio API restrictions. `brane-with-collectors-websocket.html` is a thin host that mounts `mount()` from `src/brane/index.js`.
 
 ### Audio Sources
 - **Tab capture** — capture audio from any browser tab (Chrome/Edge)
@@ -88,15 +88,18 @@ The app must be served over HTTP — `file://` won't work due to ES module and W
 
 | File | Purpose |
 |------|---------|
-| `brane-with-collectors-websocket.html` | Main application |
-| `membrane-physics-core.js` | Wave equation solver (do not modify) |
-| `tiles-config.json` | UI control configuration |
+| `brane-with-collectors-websocket.html` | Thin standalone host page mounting `src/brane/index.js` |
+| `src/brane/index.js` | Mountable ES module exporting `mount(element, options)` |
+| `src/brane/physics.js` | Wave equation solver (do not modify) |
+| `src/brane/tiles-config.js` | UI control configuration |
+| `src/brane/mapping-curves.js` | Default size-to-frequency and frequency-to-color mapping curves |
+| `src/brane/microphone-input.js` | Microphone audio input helper |
+| `src/brane/orbit-controls.js` | Local OrbitControls ES module |
+| `src/vendor/three.module.js` | Local Three.js r150 ES module |
 | `default-session.json` | Session state schema |
 | `src/pod-runtime.js` | Pod system — modular runtime controls |
 | `src/pods/` | Individual control pods (sliders, keyboard) |
 | `src/schema/SchemaParser.js` | Session JSON loader/validator |
-| `d3.v7.min.js` | Local D3 runtime bundle |
-| `three.min.js` / `OrbitControls.js` | Local 3D runtime bundles |
 | `Dockerfile` / `docker-compose.yml` | One-command container deployment |
 | `research/` | Architecture notes, design decisions, physics exploration |
 

@@ -5,7 +5,7 @@
  * 9-point Laplacian, freeze support, and 2D curved sphere-surface coupling.
  */
 
-class MembranePhysics {
+export class MembranePhysics {
     constructor(options = {}) {
         // Membrane parameters
         this.gridSize = options.gridSize || 100;
@@ -503,7 +503,7 @@ class MembranePhysics {
 /**
  * Actuator class for audio-driven membrane control
  */
-class MembraneActuator {
+export class MembraneActuator {
     constructor(x, y, membrane) {
         this.x = x;
         this.y = y;
@@ -527,7 +527,3 @@ class MembraneActuator {
     }
 }
 
-// Export for use as module
-if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { MembranePhysics, MembraneActuator };
-}

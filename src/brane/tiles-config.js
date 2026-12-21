@@ -1,4 +1,4 @@
-{
+export const TILES_CONFIG = {
   "tiles": [
     {
       "id": "tab-capture",
@@ -329,4 +329,4 @@
     ],
     "colorScale": "interpolateSpectral"
   }
-}
+};
