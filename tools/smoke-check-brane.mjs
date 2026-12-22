@@ -207,7 +207,7 @@ async function run() {
     const braneUrl = `http://127.0.0.1:${port}/brane-with-collectors-websocket.html`;
     await cdp.send('Page.navigate', { url: braneUrl }, sessionId);
 
-    // 1. Wait for WebGL canvas, all 33 tiles, and visible labels by default
+    // 1. Wait for WebGL canvas, all 35 tiles, hover-tooltip default, single-border SVG icons, and zero emojis
     let layout = null;
     for (let i = 0; i < 40; i++) {
       await sleep(100);
@@ -217,26 +217,33 @@ async function run() {
           const dbg = window._braneDebug;
           const tiles = Array.from(document.querySelectorAll('.brane-controls .control-tile'));
           const canvas = document.querySelector('.brane-root canvas');
-          if (!dbg || !canvas || tiles.length < 33) return null;
+          if (!dbg || !canvas || tiles.length < 35) return null;
           const rects = tiles.map(el => {
             const r = el.getBoundingClientRect();
             const lbl = el.querySelector('.tile-label');
-            const lr = lbl ? lbl.getBoundingClientRect() : null;
             const opacity = lbl ? getComputedStyle(lbl).opacity : '0';
             const text = lbl ? lbl.textContent.trim() : '';
+            const innerBtn = el.querySelector('.param-visual > div');
+            const innerBorderW = innerBtn && (el.dataset.tile !== 'keyboard' && el.dataset.tile !== 'synth-pad' && el.dataset.tile !== 'mini-membrane')
+              ? getComputedStyle(innerBtn).borderTopWidth
+              : '0px';
             return {
               id: el.dataset.tile,
+              width: r.width, height: r.height,
               left: r.left, top: r.top, right: r.right, bottom: r.bottom,
               labelOpacity: opacity, labelText: text,
-              labelRect: lr ? { left: lr.left, top: lr.top, right: lr.right, bottom: lr.bottom } : null
+              innerBorderW
             };
           });
           const gainThumb = document.querySelector('.brane-tile-gain .param-visual div div');
+          const allText = document.querySelector('.brane-controls').textContent || '';
+          const hasEmoji = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(allText.replace(/[▶◀]/g, ''));
           return {
             tileCount: tiles.length,
             canvasW: canvas.width,
             canvasH: canvas.height,
             labelsVisible: dbg.getLabelsVisible(),
+            hasEmoji,
             globalsAbsent: typeof window.THREE === 'undefined' && typeof window.d3 === 'undefined' && typeof window.Stats === 'undefined',
             defaults: {
               gridSize: dbg.physics.gridSize,
@@ -253,9 +260,10 @@ async function run() {
       );
       if (layout) break;
     }
-    assert.ok(layout, 'Timed out waiting for brane app and 33 tiles');
-    assert.equal(layout.tileCount, 33);
-    assert.equal(layout.labelsVisible, true);
+    assert.ok(layout, 'Timed out waiting for brane app and 35 tiles');
+    assert.equal(layout.tileCount, 35);
+    assert.equal(layout.labelsVisible, false, 'Labels must default to hover-tooltip mode (false)');
+    assert.equal(layout.hasEmoji, false, 'Zero emojis allowed in brane UI controls');
     assert.ok(layout.canvasW >= 1120 && layout.canvasH >= 800, 'WebGL canvas must fill viewport');
     assert.equal(layout.defaults.gridSize, 150);
     assert.equal(layout.defaults.wireframe, true);
@@ -268,11 +276,23 @@ async function run() {
     const demoLoopTile = layout.rects.find(r => r.id === 'demo-loops');
     assert.equal(demoLoopTile?.labelText, 'Demo: Kick');
 
+    const gridTile = layout.rects.find(r => r.id === 'grid-size');
+    const ballColorTile = layout.rects.find(r => r.id === 'ball-color');
+    const gainTile = layout.rects.find(r => r.id === 'gain');
+    const speedTile = layout.rects.find(r => r.id === 'wave-speed');
+    const dampTile = layout.rects.find(r => r.id === 'damping');
+    assert.ok(gridTile.width <= 90 && gridTile.height <= 50, `Expected compact grid-size tile, got ${gridTile.width}x${gridTile.height}`);
+    assert.ok(ballColorTile.width <= 40 && ballColorTile.height <= 40, `Expected compact ball-color tile, got ${ballColorTile.width}x${ballColorTile.height}`);
+    assert.equal(Math.round(gainTile.width), 142);
+    assert.equal(Math.round(gainTile.height), 84);
+    assert.equal(Math.round(speedTile.width), 142);
+    assert.equal(Math.round(dampTile.width), 142);
+
     for (const r of layout.rects) {
-      assert.ok(r.labelText.length > 0 && r.labelOpacity === '1', `Expected visible label on ${r.id}, got text=${JSON.stringify(r.labelText)} opacity=${r.labelOpacity}`);
+      assert.ok(r.labelText.length > 0 && r.labelOpacity === '0', `Expected tooltip hidden at rest on ${r.id}`);
+      assert.equal(r.innerBorderW, '0px', `Expected single outer border only on ${r.id}, got ${r.innerBorderW}`);
     }
 
-    // Check zero pairwise overlap among all 23 tiles and all 23 labels at 1120x800
     const overlaps = [];
     const labelOverlaps = [];
     for (let i = 0; i < layout.rects.length; i++) {
@@ -284,41 +304,74 @@ async function run() {
         if (xOverlap > 0.5 && yOverlap > 0.5) {
           overlaps.push(`${a.id} vs ${b.id}`);
         }
-        if (a.labelRect && b.labelRect) {
-          const lx = Math.min(a.labelRect.right, b.labelRect.right) - Math.max(a.labelRect.left, b.labelRect.left);
-          const ly = Math.min(a.labelRect.bottom, b.labelRect.bottom) - Math.max(a.labelRect.top, b.labelRect.top);
-          if (lx > 0.5 && ly > 0.5) {
-            labelOverlaps.push(`${a.id} vs ${b.id}`);
-          }
-        }
       }
     }
     assert.deepEqual(overlaps, [], `Tiles overlap at 1120x800: ${overlaps.join(', ')}`);
-    assert.deepEqual(labelOverlaps, [], `Tile labels overlap at 1120x800: ${labelOverlaps.join(', ')}`);
 
-    // Check Labels toggle hides and restores labels
+    // Wide single-row desktop viewport (1720x820): zero tile overlaps, inline top-row instruments, lower-right hide-tools
+    await cdp.send(
+      'Emulation.setDeviceMetricsOverride',
+      { width: 1720, height: 820, deviceScaleFactor: 1, mobile: false },
+      sessionId,
+    );
+    await sleep(120);
+    const wideCheck = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const tiles = Array.from(document.querySelectorAll('.brane-controls .control-tile'));
+        const rects = tiles.map(el => {
+          const r = el.getBoundingClientRect();
+          return { id: el.dataset.tile, left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        });
+        const ov = [];
+        for (let i = 0; i < rects.length; i++) {
+          for (let j = i + 1; j < rects.length; j++) {
+            const a = rects[i], b = rects[j];
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+                Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) {
+              ov.push(a.id + ' vs ' + b.id);
+            }
+          }
+        }
+        const kb = rects.find(r => r.id === 'keyboard');
+        const hide = rects.find(r => r.id === 'hide-tools');
+        return { ov, kbTop: kb.top, hideRight: hide.right, hideBottom: hide.bottom };
+      })()`,
+    );
+    assert.deepEqual(wideCheck.ov, [], `Tiles overlap at 1720x820: ${wideCheck.ov.join(', ')}`);
+    assert.equal(Math.round(wideCheck.kbTop), 8, 'Keyboard must sit inline in top row on wide desktop viewport');
+    assert.ok(wideCheck.hideRight >= 1700 && wideCheck.hideBottom >= 800, 'hide-tools button must sit in lower-right corner');
+
+    await cdp.send(
+      'Emulation.setDeviceMetricsOverride',
+      { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false },
+      sessionId,
+    );
+    await sleep(120);
+
+    // Check All Tooltips toggle reveals all tooltips and hides them back to hover-only
     const labelToggleRes = await cdp.evalInPage(
       sessionId,
       `(async () => {
         const btn = document.querySelector('.brane-tile-labels .param-visual > div');
         const lbl = document.querySelector('.brane-tile-wave-speed .tile-label');
         btn.click();
-        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 500)));
-        await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
-        const hiddenOpacity = getComputedStyle(lbl).opacity;
-        const hiddenState = window._braneDebug.getLabelsVisible();
-        btn.click();
-        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 500)));
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 250)));
         await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
         const shownOpacity = getComputedStyle(lbl).opacity;
         const shownState = window._braneDebug.getLabelsVisible();
+        btn.click();
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 250)));
+        await Promise.all(lbl.getAnimations().map(a => a.finished.catch(() => {})));
+        const hiddenOpacity = getComputedStyle(lbl).opacity;
+        const hiddenState = window._braneDebug.getLabelsVisible();
         return { hiddenOpacity, shownOpacity, hiddenState, shownState };
       })()`,
     );
-    assert.equal(labelToggleRes.hiddenState, false);
     assert.equal(labelToggleRes.shownState, true);
-    assert.equal(labelToggleRes.hiddenOpacity, '0');
+    assert.equal(labelToggleRes.hiddenState, false);
     assert.equal(labelToggleRes.shownOpacity, '1');
+    assert.equal(labelToggleRes.hiddenOpacity, '0');
 
     // 2. Centered actuator + demo mode: signed positive/negative wave heights + exact sphere tracking
     await cdp.evalInPage(
@@ -863,6 +916,190 @@ async function run() {
     assert.equal(takeRes.recAfterClear, false);
     assert.ok(takeRes.clearTakeFrames > 0);
 
+    // 5f. Visual coupling SVG diagrams, unified ball color across opacity/preset icons, ComfyUI mousewheel scrolling, remove-balls keeping waves, and ghostly draggable hide-tools
+    const uiPolishRes = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        const dbg = window._braneDebug;
+        const brane = window.__brane;
+
+        // 1. Coupling button renders 4 distinct SVG diagrams with zero text badge letters
+        const cplBtn = document.querySelector('.brane-tile-coupling .coupling-btn');
+        const cplSvgs = new Set([cplBtn.innerHTML]);
+        const cplHasSvg = Boolean(cplBtn.querySelector('svg'));
+        const cplText = (cplBtn.textContent || '').trim();
+        for (let i = 0; i < 3; i++) {
+          cplBtn.click();
+          cplSvgs.add(cplBtn.innerHTML);
+        }
+        cplBtn.click(); // back to bonded
+
+        // 2. Switching ball color to emerald (#10b981) updates ball-opacity, place-corners, place-center, remove-balls, and coupling SVG
+        brane.set('/brane/ballColor', 'emerald');
+        const emeraldInCorners = document.querySelector('.brane-tile-place-corners').innerHTML.toLowerCase().includes('#10b981');
+        const emeraldInCenter = document.querySelector('.brane-tile-place-center').innerHTML.toLowerCase().includes('#10b981');
+        const emeraldInRemove = document.querySelector('.brane-tile-remove-balls').innerHTML.toLowerCase().includes('#10b981');
+        const emeraldInCoupling = document.querySelector('.brane-tile-coupling').innerHTML.toLowerCase().includes('#10b981');
+        const emeraldOnOpacityTile = document.querySelector('.brane-tile-ball-opacity').style.getPropertyValue('--tile-color').toLowerCase() === '#10b981';
+
+        // 3. ComfyUI mousewheel scrolling anywhere on a slider tile and on a Synth Pad parameter row
+        const speedBefore = dbg.params.waveSpeed;
+        const speedTileEl = document.querySelector('.brane-tile-wave-speed');
+        speedTileEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+        const speedAfterWheel = dbg.params.waveSpeed;
+        brane.set('waveSpeed', 0.193);
+
+        const noteBefore = dbg.getSynthPatch().note;
+        const noteRow = document.querySelector('.brane-tile-synth-pad .synth-track[data-key="note"]').parentElement;
+        noteRow.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+        const noteAfterWheel = dbg.getSynthPatch().note;
+        brane.set('synth.note', 48);
+
+        // 4. remove-balls tile removes actuator balls while leaving propagating waves alive on the membrane
+        document.querySelector('.brane-tile-place-center .param-visual > div').click();
+        dbg.setDemoMode(true);
+        for (let f = 0; f < 16; f++) await new Promise(r => requestAnimationFrame(r));
+        document.querySelector('.brane-tile-remove-balls .param-visual > div').click();
+        const ballsAfterRemove = dbg.getActuators().length;
+        const hMap = dbg.physics.getHeightMap();
+        let maxWaveAfterRemove = 0;
+        for (let k = 0; k < hMap.length; k++) maxWaveAfterRemove = Math.max(maxWaveAfterRemove, Math.abs(hMap[k]));
+        document.querySelector('.brane-tile-clear-all .param-visual > div').click();
+
+        // 5. hide-tools button hides all other tools, turns ghostly, drags cleanly while ghostly, and restores tools on click
+        const hideTile = document.querySelector('.brane-tile-hide-tools');
+        const hideBtn = hideTile.querySelector('.param-visual > div');
+        const gainEl = document.querySelector('.brane-tile-gain');
+        hideBtn.click();
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 260)));
+        const gainHiddenOp = Number(getComputedStyle(gainEl).opacity);
+        const ghostOp = Number(getComputedStyle(hideTile).opacity);
+
+        // Drag hideTile 40px left while ghostly; release must not accidentally unhide tools
+        const hr0 = hideTile.getBoundingClientRect();
+        hideTile.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: hr0.left + 10, clientY: hr0.top + 10, bubbles: true }));
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: hr0.left - 30, clientY: hr0.top - 20, bubbles: true }));
+        document.dispatchEvent(new MouseEvent('mouseup', { clientX: hr0.left - 30, clientY: hr0.top - 20, bubbles: true }));
+        const hr1 = hideTile.getBoundingClientRect();
+        const movedWhileGhostly = Math.abs(hr1.left - hr0.left) > 25;
+        const stillHiddenAfterDrag = brane.get('controlsVisible') === false;
+
+        await new Promise(r => setTimeout(r, 120));
+        hideBtn.click();
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 260)));
+        const gainRestoredOp = Number(getComputedStyle(gainEl).opacity);
+
+        return {
+          cplSvgCount: cplSvgs.size,
+          cplHasSvg,
+          cplText,
+          emeraldEverywhere: emeraldInCorners && emeraldInCenter && emeraldInRemove && emeraldInCoupling && emeraldOnOpacityTile,
+          speedIncreased: speedAfterWheel > speedBefore,
+          noteIncreased: noteAfterWheel === noteBefore + 1,
+          ballsAfterRemove,
+          maxWaveAfterRemove,
+          gainHiddenOp,
+          ghostOp,
+          movedWhileGhostly,
+          stillHiddenAfterDrag,
+          gainRestoredOp,
+        };
+      })()`,
+    );
+    assert.equal(uiPolishRes.cplHasSvg, true, 'Coupling button must render an SVG diagram');
+    assert.equal(uiPolishRes.cplText, '', 'Coupling button must not render text badge letters');
+    assert.equal(uiPolishRes.cplSvgCount, 4, 'Coupling button must render 4 distinct SVG diagrams across modes');
+    assert.equal(uiPolishRes.emeraldEverywhere, true, 'Ball color must propagate to opacity slider, ball presets, remove-balls, and coupling diagram');
+    assert.equal(uiPolishRes.speedIncreased, true, 'Mousewheel over slider tile must advance slider value');
+    assert.equal(uiPolishRes.noteIncreased, true, 'Mousewheel over Synth Pad Note row must step semitone');
+    assert.equal(uiPolishRes.ballsAfterRemove, 0, 'remove-balls must clear all actuator spheres');
+    assert.ok(uiPolishRes.maxWaveAfterRemove > 0.01, `remove-balls must keep waves propagating, got ${uiPolishRes.maxWaveAfterRemove}`);
+    assert.equal(uiPolishRes.gainHiddenOp, 0, 'hide-tools must hide other tiles completely');
+    assert.ok(uiPolishRes.ghostOp >= 0.12 && uiPolishRes.ghostOp <= 0.25, `hide-tools must become ghostly (~0.18 opacity), got ${uiPolishRes.ghostOp}`);
+    assert.equal(uiPolishRes.movedWhileGhostly, true, 'Ghostly hide-tools button must remain draggable');
+    assert.equal(uiPolishRes.stillHiddenAfterDrag, true, 'Dragging ghostly hide-tools must not toggle tools back on');
+    assert.equal(uiPolishRes.gainRestoredOp, 1, 'Clicking ghostly hide-tools must restore tools');
+
+    // 5g. Real WebGL Two-Panel Exoskeleton Host Test: two side-by-side branes on one shared AudioContext + OSC control bus
+    const twoPanelWebgl = await cdp.evalInPage(
+      sessionId,
+      `(async () => {
+        // Tear down standalone instance first to test clean multi-panel hosting in the same document
+        window.__brane.dispose();
+        const host = document.getElementById('brane');
+        host.style.display = 'flex';
+        const leftPane = document.createElement('div');
+        const rightPane = document.createElement('div');
+        leftPane.style.cssText = 'flex:1;height:100%;position:relative;';
+        rightPane.style.cssText = 'flex:1;height:100%;position:relative;';
+        host.appendChild(leftPane);
+        host.appendChild(rightPane);
+
+        const { mount, BRANE_CONTROLS } = await import('./src/brane/index.js');
+        const sharedCtx = new AudioContext();
+        if (sharedCtx.state === 'suspended') await sharedCtx.resume();
+
+        const osc = sharedCtx.createOscillator();
+        const gain = sharedCtx.createGain();
+        osc.frequency.value = 110;
+        gain.gain.value = 0.6;
+        osc.connect(gain);
+        osc.start();
+
+        const leftBrane = mount(leftPane, {
+          audioContext: sharedCtx,
+          input: gain,
+          oscPrefix: '/brane/left',
+          showControls: false,
+          params: { gridResolution: 60, actuatorGain: 22, actuators: [{ x: 0, y: 0, channel: 'mono' }] },
+        });
+        const rightBrane = mount(rightPane, {
+          audioContext: sharedCtx,
+          oscPrefix: '/brane/right',
+          showControls: false,
+          params: { gridResolution: 60, damping: 0.04, coupling: 'glue', actuators: [{ x: 0, y: 0, channel: 'mono' }] },
+        });
+
+        for (let f = 0; f < 24; f++) await new Promise(r => requestAnimationFrame(r));
+
+        const hL = leftBrane.debug.physics.getHeightMap();
+        const hR = rightBrane.debug.physics.getHeightMap();
+        let maxL = 0, maxR = 0;
+        for (let k = 0; k < hL.length; k++) maxL = Math.max(maxL, Math.abs(hL[k]));
+        for (let k = 0; k < hR.length; k++) maxR = Math.max(maxR, Math.abs(hR[k]));
+
+        leftBrane.set('/brane/left/damping', 0.01);
+        const leftDamping = leftBrane.get('damping');
+        const rightDamping = rightBrane.get('damping');
+
+        leftBrane.setRunning(false);
+        const pausedOk = leftBrane.isRunning() === false && rightBrane.isRunning() === true;
+
+        leftBrane.dispose();
+        const ctxAliveAfterFirstDispose = sharedCtx.state !== 'closed';
+        rightBrane.dispose();
+        osc.stop();
+        await sharedCtx.close();
+
+        return {
+          controlCount: BRANE_CONTROLS.length,
+          maxL,
+          maxR,
+          leftDamping,
+          rightDamping,
+          pausedOk,
+          ctxAliveAfterFirstDispose,
+        };
+      })()`,
+    );
+    assert.ok(twoPanelWebgl.controlCount >= 25);
+    assert.ok(twoPanelWebgl.maxL > 0.02, `Expected shared Web Audio OscillatorNode input to drive left panel WebGL membrane, got ${twoPanelWebgl.maxL}`);
+    assert.equal(twoPanelWebgl.maxR, 0, 'Unconnected right panel on same AudioContext must remain flat at 0');
+    assert.equal(twoPanelWebgl.leftDamping, 0.01);
+    assert.equal(twoPanelWebgl.rightDamping, 0.04);
+    assert.equal(twoPanelWebgl.pausedOk, true);
+    assert.equal(twoPanelWebgl.ctxAliveAfterFirstDispose, true);
+
     // 6. Visit oneDdemo/index.html and membrane-modes/demo.html with zero errors
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/oneDdemo/index.html` }, sessionId);
     await sleep(400);
@@ -887,6 +1124,8 @@ async function run() {
         {
           ok: true,
           moduleHosted: true,
+          twoPanelExoVerified: true,
+          oscControlsCount: twoPanelWebgl.controlCount,
           tileCount: layout.tileCount,
           overlaps: overlaps.length,
           labelOverlaps: labelOverlaps.length,

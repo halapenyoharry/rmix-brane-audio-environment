@@ -89,7 +89,10 @@ The app must be served over HTTP — `file://` won't work due to ES module and W
 | File | Purpose |
 |------|---------|
 | `brane-with-collectors-websocket.html` | Thin standalone host page mounting `src/brane/index.js` |
-| `src/brane/index.js` | Mountable ES module exporting `mount(element, options)` |
+| `src/brane/index.js` | Mountable ES module exporting `mount(element, options)`, `BRANE_CONTROLS`, and `BRANE_TILE_GROUPS` |
+| `src/brane/index.d.ts` | TypeScript declarations for hosting the brane on a shared `AudioContext` and OSC control bus |
+| `src/brane/controls.js` | Declarative OSCQuery-style control descriptors and spatial UI groupings |
+| `src/brane/icons.js` | Monochrome SVG icons and dynamic ball/coupling/boundary diagrams |
 | `src/brane/physics.js` | Wave equation solver (do not modify) |
 | `src/brane/tiles-config.js` | UI control configuration |
 | `src/brane/mapping-curves.js` | Default size-to-frequency and frequency-to-color mapping curves |

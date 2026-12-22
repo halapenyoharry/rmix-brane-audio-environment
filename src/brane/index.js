@@ -4,6 +4,21 @@ import { MembranePhysics } from './physics.js';
 import { MicrophoneInput } from './microphone-input.js';
 import { createMappingCurveEngine } from './mapping-curves.js';
 import { TILES_CONFIG } from './tiles-config.js';
+import {
+    renderIconSvg,
+    renderBallPresetSvg,
+    renderCouplingSvg,
+    renderBoundarySvg,
+} from './icons.js';
+import {
+    BRANE_CONTROLS,
+    BRANE_TILE_GROUPS,
+    resolveControlDescriptor,
+    conformControlValue,
+    buildOscAddressSpace,
+} from './controls.js';
+
+export { BRANE_CONTROLS, BRANE_TILE_GROUPS };
 
 const BRANE_STYLES = `
 .brane-root, .brane-root *, .brane-root *::before, .brane-root *::after {
@@ -42,38 +57,65 @@ const BRANE_STYLES = `
             transition: opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
-        .brane-root .brane-controls.hidden {
+        .brane-root .brane-controls.tools-hidden .control-tile:not(.brane-tile-hide-tools) {
             opacity: 0;
             pointer-events: none;
         }
 
         .brane-root .control-tile {
             position: absolute;
-            background: rgba(10, 14, 39, 0.6);
-            border: 1px solid rgba(0, 229, 255, 0.3);
+            background: rgba(10, 14, 39, 0.74);
+            border: 1px solid rgba(var(--tile-rgb, 0, 229, 255), 0.38);
             border-radius: 8px;
-            padding: 8px;
-            transition: border-color 0.2s ease, background 0.2s ease;
+            padding: 0;
+            overflow: visible;
+            transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, opacity 0.22s ease;
             display: flex;
             align-items: center;
             justify-content: center;
             user-select: none;
             -webkit-user-select: none;
             pointer-events: auto;
-            backdrop-filter: blur(15px);
-            -webkit-backdrop-filter: blur(15px);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
         }
 
         .brane-root .control-tile:hover {
-            border-color: rgba(0, 229, 255, 0.5);
-            background: rgba(10, 14, 39, 0.8);
-            box-shadow: 0 0 15px rgba(0, 229, 255, 0.2);
+            border-color: rgba(var(--tile-rgb, 0, 229, 255), 0.88);
+            background: rgba(14, 20, 52, 0.9);
+            box-shadow: 0 0 14px rgba(var(--tile-rgb, 0, 229, 255), 0.24);
+            z-index: 40;
+        }
+
+        .brane-root .control-tile.tile-active {
+            border-color: var(--tile-color, #00e5ff);
+            background: rgba(var(--tile-rgb, 0, 229, 255), 0.22);
+            box-shadow: 0 0 15px rgba(var(--tile-rgb, 0, 229, 255), 0.36);
         }
 
         .brane-root .control-tile.dragging {
-            opacity: 0.7;
-            border-color: rgba(0, 229, 255, 0.8) !important;
+            opacity: 0.78;
+            border-color: rgba(0, 229, 255, 0.9) !important;
             cursor: move;
+            z-index: 60;
+        }
+
+        .brane-root .brane-tile-hide-tools {
+            z-index: 150;
+        }
+
+        .brane-root .brane-controls.tools-hidden .brane-tile-hide-tools {
+            opacity: 0.18;
+            background: rgba(10, 14, 39, 0.22);
+            border-color: rgba(148, 163, 184, 0.3);
+            box-shadow: none;
+        }
+
+        .brane-root .brane-controls.tools-hidden .brane-tile-hide-tools:hover,
+        .brane-root .brane-controls.tools-hidden .brane-tile-hide-tools.dragging {
+            opacity: 0.84;
+            background: rgba(14, 20, 52, 0.88);
+            border-color: rgba(0, 229, 255, 0.7);
         }
 
         /* Keyboard keys */
@@ -99,36 +141,48 @@ const BRANE_STYLES = `
 
         .brane-root .tile-label {
             position: absolute;
-            top: calc(100% + 4px);
+            top: calc(100% + 6px);
             left: 50%;
             transform: translateX(-50%);
             width: max-content;
-            max-width: 72px;
-            white-space: normal;
-            word-wrap: break-word;
+            white-space: nowrap;
             text-align: center;
             font-family: 'Atkinson Hyperlegible', 'Lexend', -apple-system, BlinkMacSystemFont, sans-serif;
-            font-size: 10px;
+            font-size: 10.5px;
             font-weight: 500;
-            line-height: 1.15;
-            color: #e2e8f0;
-            background: rgba(8, 12, 30, 0.85);
-            border: 1px solid rgba(0, 229, 255, 0.22);
+            line-height: 1.2;
+            color: #f1f5f9;
+            background: rgba(6, 10, 26, 0.94);
+            border: 1px solid rgba(0, 229, 255, 0.36);
             border-radius: 4px;
-            padding: 2px 5px;
+            padding: 3px 7px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
             opacity: 0;
-            transition: opacity 0.2s;
+            transition: opacity 0.14s ease;
             pointer-events: none;
-            letter-spacing: 0.3px;
+            letter-spacing: 0.2px;
+            z-index: 900;
         }
 
-        .brane-root .control-tile.wide-tile .tile-label {
-            max-width: 138px;
+        .brane-root .tile-label.tip-above {
+            top: auto;
+            bottom: calc(100% + 6px);
+        }
+
+        .brane-root .tile-label.tip-align-left {
+            left: 0;
+            transform: none;
+        }
+
+        .brane-root .tile-label.tip-align-right {
+            left: auto;
+            right: 0;
+            transform: none;
         }
 
         .brane-root .brane-controls.labels-visible .tile-label,
-.brane-root .control-tile:hover .tile-label,
-.brane-root .tile-label.visible {
+        .brane-root .control-tile:hover .tile-label,
+        .brane-root .tile-label.visible {
             opacity: 1;
         }
 
@@ -300,15 +354,36 @@ export function mount(element, options = {}) {
     root.appendChild(inspectorEl);
 
     const controlsEl = doc.createElement('div');
-    controlsEl.className = 'brane-controls labels-visible';
+    controlsEl.className = 'brane-controls';
     root.appendChild(controlsEl);
 
     element.appendChild(root);
 
+    const sched = options._scheduler || {
+        requestAnimationFrame: (cb) => requestAnimationFrame(cb),
+        cancelAnimationFrame: (id) => cancelAnimationFrame(id),
+        now: () => performance.now(),
+    };
+
+    const oscPrefix = (options.oscPrefix || '/brane').replace(/\/+$/, '') || '/brane';
+    let suppressControlEcho = 0;
+    function emitControlChange(id, value) {
+        if (suppressControlEcho > 0 || typeof options.onControlChange !== 'function') return;
+        const desc = resolveControlDescriptor(id, oscPrefix);
+        const suffix = desc ? desc.address.replace(/^\/brane\//, '') : id;
+        options.onControlChange({
+            id: desc ? desc.id : id,
+            address: `${oscPrefix}/${suffix}`,
+            value,
+        });
+    }
+
     const keyTarget = options.keyboardTarget || root;
     if (!options.keyboardTarget) {
         root.tabIndex = 0;
-        root.addEventListener('pointerdown', () => root.focus({ preventScroll: true }), { signal });
+        root.addEventListener('pointerdown', () => {
+            if (typeof root.focus === 'function') root.focus({ preventScroll: true });
+        }, { signal });
     }
 
     const getWidth = () => root.clientWidth || 800;
@@ -350,10 +425,12 @@ export function mount(element, options = {}) {
         camera.position.set(0, 45, 155);
         camera.lookAt(0, 0, 0);
 
-        const renderer = new THREE.WebGLRenderer({
-            antialias: true,
-            canvas: doc.createElement('canvas')
-        });
+        const renderer = typeof options._createRenderer === 'function'
+            ? options._createRenderer({ antialias: true, canvas: doc.createElement('canvas') })
+            : new THREE.WebGLRenderer({
+                antialias: true,
+                canvas: doc.createElement('canvas')
+            });
         renderer.setSize(getWidth(), getHeight());
         canvasHost.appendChild(renderer.domElement);
 
@@ -530,12 +607,12 @@ export function mount(element, options = {}) {
         // t = 0 is the lowest point, 0.5 is rest (flat), 1 the highest.
         // 'spectrum' is the original HSL sweep; the rest are 5 colour stops.
         const PALETTES = [
-            { name: 'Spectrum', spectrum: true },
-            { name: 'Black & white', stops: ['#000000', '#404040', '#808080', '#c0c0c0', '#ffffff'] },
-            { name: 'Up / down',     stops: ['#1d4ed8', '#93c5fd', '#f5f5f5', '#fca5a5', '#b91c1c'] },
-            { name: 'Heat',          stops: ['#000000', '#7f1d1d', '#ea580c', '#facc15', '#ffffff'] },
-            { name: 'Ice',           stops: ['#020617', '#1e3a8a', '#0891b2', '#a5f3fc', '#ffffff'] },
-            { name: 'Viridis',       stops: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'] },
+            { id: 'spectrum', name: 'Spectrum', spectrum: true },
+            { id: 'bw',       name: 'Black & white', stops: ['#000000', '#404040', '#808080', '#c0c0c0', '#ffffff'] },
+            { id: 'updown',   name: 'Up / down',     stops: ['#1d4ed8', '#93c5fd', '#f5f5f5', '#fca5a5', '#b91c1c'] },
+            { id: 'heat',     name: 'Heat',          stops: ['#000000', '#7f1d1d', '#ea580c', '#facc15', '#ffffff'] },
+            { id: 'ice',      name: 'Ice',           stops: ['#020617', '#1e3a8a', '#0891b2', '#a5f3fc', '#ffffff'] },
+            { id: 'viridis',  name: 'Viridis',       stops: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'] },
         ];
         let paletteIndex = 0;
         function paletteStopsVec3(pal) {
@@ -762,7 +839,64 @@ export function mount(element, options = {}) {
             { id: 'infinite', label: 'Edges: Open',  badge: 'OPN', desc: 'Open absorbing edges (waves leave sheet)' }
         ];
         let boundaryModeIndex = 0;
-        let labelsVisible = true;
+        let labelsVisible = false;
+
+        // Host AudioNode input (Exoskeleton / shared Web Audio graph)
+        let externalInputNode = null;
+        let externalInputAdapter = null;
+        let externalInputSplitter = null;
+        let externalInputActive = false;
+
+        function ensureAnalysers() {
+            const ctx = ensureAudioContext();
+            if (!leftAnalyser || !rightAnalyser) {
+                leftAnalyser = ctx.createAnalyser();
+                leftAnalyser.fftSize = 256;
+                leftAnalyser.smoothingTimeConstant = 0.3;
+                rightAnalyser = ctx.createAnalyser();
+                rightAnalyser.fftSize = 256;
+                rightAnalyser.smoothingTimeConstant = 0.3;
+                leftAudioData = new Float32Array(leftAnalyser.fftSize);
+                rightAudioData = new Float32Array(rightAnalyser.fftSize);
+            }
+            return { leftAnalyser, rightAnalyser };
+        }
+
+        function setInput(nextInput) {
+            if (externalInputNode && externalInputAdapter) {
+                try { externalInputNode.disconnect(externalInputAdapter); } catch {}
+            }
+            if (externalInputAdapter) {
+                try { externalInputAdapter.disconnect(); } catch {}
+                externalInputAdapter = null;
+            }
+            if (externalInputSplitter) {
+                try { externalInputSplitter.disconnect(); } catch {}
+                externalInputSplitter = null;
+            }
+            externalInputNode = nextInput || null;
+            externalInputActive = Boolean(externalInputNode);
+            if (externalInputNode) {
+                const ctx = ensureAudioContext();
+                ensureAnalysers();
+                externalInputAdapter = ctx.createGain();
+                externalInputAdapter.gain.value = 1;
+                externalInputAdapter.channelCount = 2;
+                externalInputAdapter.channelCountMode = 'explicit';
+                externalInputAdapter.channelInterpretation = 'speakers';
+                externalInputSplitter = ctx.createChannelSplitter(2);
+                externalInputNode.connect(externalInputAdapter);
+                externalInputAdapter.connect(externalInputSplitter);
+                externalInputSplitter.connect(leftAnalyser, 0);
+                externalInputSplitter.connect(rightAnalyser, 1);
+                audioEnabled = true;
+                demoMode = false;
+            } else if (!tabAudioActive && !micActive && !audioFileMode && (!loopAudioElement || loopAudioElement.paused)) {
+                audioEnabled = false;
+            }
+            if (tilesConfig) updateToggleStates();
+            return externalInputNode;
+        }
 
         // 64-tap normalized Hann window for zero-DC sub-frame audio signal extraction
         const HANN64 = new Float64Array(64);
@@ -1024,7 +1158,7 @@ export function mount(element, options = {}) {
             }
             Object.keys(activeNotes).forEach(p => keyboardNoteOff(Number(p)));
             synthAllOff();
-            audioEnabled = false;
+            audioEnabled = externalInputActive;
             if (leftAudioData) leftAudioData.fill(0);
             if (rightAudioData) rightAudioData.fill(0);
             physics.setFrozen(false);
@@ -1050,17 +1184,48 @@ export function mount(element, options = {}) {
                 }
             }
             updateToggleStates();
+            emitControlChange('demoMode', demoMode);
+        }
+
+        function setLabelsVisible(next) {
+            labelsVisible = Boolean(next);
+            controlsEl.classList.toggle('labels-visible', labelsVisible);
+            updateToggleStates();
+            emitControlChange('labelsVisible', labelsVisible);
+            return labelsVisible;
         }
 
         function toggleLabels() {
-            labelsVisible = !labelsVisible;
-            controlsEl.classList.toggle('labels-visible', labelsVisible);
+            return setLabelsVisible(!labelsVisible);
+        }
+
+        function setToolsHidden(hidden) {
+            controlsHidden = Boolean(hidden);
+            controlsEl.classList.toggle('tools-hidden', controlsHidden);
+            if (controlsHidden && inspectorEl) {
+                inspectorEl.classList.remove('visible');
+            }
+            const hideTile = controlsEl.querySelector('.brane-tile-hide-tools');
+            if (hideTile) {
+                const visual = hideTile.querySelector('.param-visual');
+                if (visual && visual.button && visual.button.iconEl) {
+                    visual.button.iconEl.innerHTML = renderIconSvg(controlsHidden ? 'eye-off' : 'eye', 16);
+                }
+            }
+            setTileLabel('hide-tools', controlsHidden ? 'Show Tools' : 'Hide Tools');
             updateToggleStates();
+            emitControlChange('controlsVisible', !controlsHidden);
+            return controlsHidden;
+        }
+
+        function toggleToolsHidden() {
+            return setToolsHidden(!controlsHidden);
         }
 
         function toggleFreeze() {
             physics.setFrozen(!physics.frozen);
             updateToggleStates();
+            emitControlChange('frozen', physics.frozen);
         }
 
         function setCouplingIndex(index) {
@@ -1068,11 +1233,11 @@ export function mount(element, options = {}) {
             actuators.forEach(a => { a.glueState = null; });
             const mode = COUPLING_MODES[couplingModeIndex];
             const btn = controlsEl.querySelector('.brane-tile-coupling .coupling-btn');
-            if (btn) {
-                btn.textContent = mode.badge;
-                btn.title = `Actuator: ${mode.desc} (click or press B for next)`;
+            if (btn && btn.iconEl) {
+                btn.iconEl.innerHTML = renderCouplingSvg(mode.id, BALL_COLORS[ballColorIndex]);
             }
-            setTileLabel('coupling', `Actuator: ${mode.label}`);
+            setTileLabel('coupling', `Ball Edge: ${mode.label}`);
+            emitControlChange('coupling', mode.id);
             return mode;
         }
 
@@ -1085,11 +1250,11 @@ export function mount(element, options = {}) {
             const mode = BOUNDARY_MODES[boundaryModeIndex];
             physics.setBoundaryType(mode.id);
             const btn = controlsEl.querySelector('.brane-tile-boundary .boundary-btn');
-            if (btn) {
-                btn.textContent = mode.badge;
-                btn.title = `${mode.label} — ${mode.desc} (click for next)`;
+            if (btn && btn.iconEl) {
+                btn.iconEl.innerHTML = renderBoundarySvg(mode.id);
             }
             setTileLabel('boundary', mode.label);
+            emitControlChange('boundary', mode.id);
             return mode;
         }
 
@@ -1097,18 +1262,22 @@ export function mount(element, options = {}) {
             return setBoundaryIndex(boundaryModeIndex + 1);
         }
 
-        function cyclePalette() {
-            paletteIndex = (paletteIndex + 1) % PALETTES.length;
+        function setPaletteIndex(index) {
+            paletteIndex = ((index % PALETTES.length) + PALETTES.length) % PALETTES.length;
             const pal = PALETTES[paletteIndex];
             material.uniforms.useSpectrum.value = pal.spectrum ? 1.0 : 0.0;
             material.uniforms.stops.value = paletteStopsVec3(pal);
             const btn = controlsEl.querySelector('.brane-tile-palette .palette-btn');
             if (btn && btn.paletteSwatch) {
                 btn.paletteSwatch.style.background = paletteCss(pal);
-                btn.title = `Color: ${pal.name} (click for next)`;
             }
             setTileLabel('palette', `Color: ${pal.name}`);
+            emitControlChange('palette', pal.id);
             return pal;
+        }
+
+        function cyclePalette() {
+            return setPaletteIndex(paletteIndex + 1);
         }
 
         function ballColorTileHex(entry) {
@@ -1122,23 +1291,71 @@ export function mount(element, options = {}) {
             return `radial-gradient(circle at 32% 30%, #ffffff 0%, ${entry.hex} 48%, #090d16 100%)`;
         }
 
-        function cycleBallColor() {
-            ballColorIndex = (ballColorIndex + 1) % BALL_COLORS.length;
+        const sliderRegistry = new Map();
+        const synthSliderUpdaters = new Map();
+        let syncSynthWaveUI = null;
+
+        function applyTileAccent(tileEl, hex) {
+            if (!tileEl) return;
+            tileEl.style.setProperty('--tile-color', hex);
+            tileEl.style.setProperty('--tile-rgb', hexToRgb(hex));
+        }
+
+        function refreshBallVisuals() {
             const entry = BALL_COLORS[ballColorIndex];
+            const tileHex = ballColorTileHex(entry);
             actuators.forEach(a => a.applyBallStyle());
             updateMiniMembrane();
-            const btn = controlsEl.querySelector('.brane-tile-ball-color .ball-color-btn');
+
+            const colorTile = controlsEl.querySelector('.brane-tile-ball-color');
+            applyTileAccent(colorTile, tileHex);
+            const btn = colorTile ? colorTile.querySelector('.ball-color-btn') : null;
             if (btn && btn.ballSwatch) {
-                const tileHex = ballColorTileHex(entry);
                 btn.ballSwatch.style.background = ballColorSwatchCss(entry);
-                btn.style.borderColor = tileHex;
-                btn.style.color = tileHex;
-                btn.title = `Ball color: ${entry.name} (click for next)`;
                 const visual = btn.parentElement;
                 if (visual && visual.tileData) visual.tileData.color = tileHex;
             }
             setTileLabel('ball-color', `Ball: ${entry.name}`);
+
+            // Update ball-opacity slider preview and thumb color
+            const opSlider = sliderRegistry.get('ballOpacity');
+            if (opSlider) opSlider.refreshColor(tileHex);
+
+            // Update all ball placement & removal tiles
+            const presetMap = [
+                ['place-corners', 'corners'],
+                ['place-center', 'center'],
+                ['remove-balls', 'remove'],
+            ];
+            for (const [tid, kind] of presetMap) {
+                const tEl = controlsEl.querySelector(`.brane-tile-${tid}`);
+                if (!tEl) continue;
+                applyTileAccent(tEl, tileHex);
+                const v = tEl.querySelector('.param-visual');
+                if (v && v.button && v.button.iconEl) {
+                    v.button.iconEl.innerHTML = renderBallPresetSvg(kind, entry);
+                    v.button.style.color = tileHex;
+                    if (v.tileData) v.tileData.color = tileHex;
+                }
+            }
+
+            // Update ball inside coupling diagram
+            const cplBtn = controlsEl.querySelector('.brane-tile-coupling .coupling-btn');
+            if (cplBtn && cplBtn.iconEl) {
+                cplBtn.iconEl.innerHTML = renderCouplingSvg(COUPLING_MODES[couplingModeIndex].id, entry);
+            }
+        }
+
+        function setBallColorIndex(index) {
+            ballColorIndex = ((index % BALL_COLORS.length) + BALL_COLORS.length) % BALL_COLORS.length;
+            const entry = BALL_COLORS[ballColorIndex];
+            refreshBallVisuals();
+            emitControlChange('ballColor', entry.id);
             return entry;
+        }
+
+        function cycleBallColor() {
+            return setBallColorIndex(ballColorIndex + 1);
         }
 
         function exportHeightmap(download = true) {
@@ -1187,6 +1404,7 @@ export function mount(element, options = {}) {
         function toggleWireframe() {
             material.wireframe = !material.wireframe;
             updateToggleStates();
+            emitControlChange('wireframe', material.wireframe);
         }
 
         // Rebuild mesh + physics at new grid resolution while preserving actors
@@ -2718,11 +2936,9 @@ export function mount(element, options = {}) {
             if (e.target && e.target.tagName === 'INPUT') return;
             if (keyboardActive && keyMap[e.key.toLowerCase()] !== undefined) return;
 
-            // Shift+H to toggle controls
+            // Shift+H to toggle controls (leaves ghostly show button)
             if (e.shiftKey && (e.key === 'h' || e.key === 'H')) {
-                controlsHidden = !controlsHidden;
-                controlsEl.classList.toggle('hidden');
-                handleResize();
+                toggleToolsHidden();
                 return;
             }
 
@@ -2791,9 +3007,9 @@ export function mount(element, options = {}) {
         // Animation loop
         function animate() {
             if (!running || disposed) return;
-            rafId = requestAnimationFrame(animate);
+            rafId = sched.requestAnimationFrame(animate);
 
-            const now = performance.now();
+            const now = sched.now();
             logFrame(now - lastFrameTime);
             lastFrameTime = now;
 
@@ -2853,11 +3069,13 @@ export function mount(element, options = {}) {
         // TILE CONTROL SYSTEM
         // ============================================
 
-        let controlsHidden = false;
+        let controlsHidden = options.showControls === false;
+        if (controlsHidden) controlsEl.classList.add('tools-hidden');
 
-        // Tile configuration - will be loaded from JSON
+        // Tile configuration & drag state
         let tilesConfig = null;
-        let tilePositions = {}; // Track tile positions for drag
+        let tilePositions = {};
+        const userMovedTiles = new Set();
 
         function getDefaultTileLabel(tileData) {
             const labels = {
@@ -2868,7 +3086,7 @@ export function mount(element, options = {}) {
                 'demo-sine':        'Demo Sine',
                 'file-input':       'Audio File',
                 'palette':          `Color: ${PALETTES[paletteIndex].name}`,
-                'coupling':         `Actuator: ${COUPLING_MODES[couplingModeIndex].label}`,
+                'coupling':         `Ball Edge: ${COUPLING_MODES[couplingModeIndex].label}`,
                 'boundary':         BOUNDARY_MODES[boundaryModeIndex].label,
                 'ball-color':       `Ball: ${BALL_COLORS[ballColorIndex].name}`,
                 'ball-opacity':     'Ball Opacity',
@@ -2881,10 +3099,12 @@ export function mount(element, options = {}) {
                 'calm':             'Calm Waves',
                 'clear-all':        'Stop & Clear',
                 'wireframe':        'Wireframe',
-                'labels':           'Labels',
+                'labels':           'All Tooltips',
                 'fullscreen':       'Fullscreen',
+                'hide-tools':       controlsHidden ? 'Show Tools' : 'Hide Tools',
                 'place-center':     'Ball: Center',
-                'place-corners':    'Balls: Corners',
+                'place-corners':    'Balls: 4 Corners',
+                'remove-balls':     'Remove Balls',
                 'camera-view':      `View: ${CAMERA_VIEWS[cameraViewIndex].name}`,
                 'take-record':      'Record',
                 'take-replay':      'Replay',
@@ -2898,58 +3118,123 @@ export function mount(element, options = {}) {
             return labels[tileData.id] || tileData.id;
         }
 
+        function computeDefaultPositions(W, H) {
+            const bY = Math.max(300, H - 54);
+            // 5 sound-source tiles (46px each, 1px touching gap -> 234px tall), 14px companion gap above clear-all
+            const sY = Math.max(264, bY - 14 - 234);
+            // Top-right instruments: inline on y=8 when wide (>=1635), stepped cleanly to y=100 on narrower panes
+            const instInline = W >= 1635;
+            const instY = instInline ? 8 : 100;
+            const synthX = Math.max(370, W - 8 - 292);
+            const kbX = Math.max(68, synthX - 1 - 300);
+            // Bottom-center take group (export-heightmap companion + 12px + 5 touching 46px tiles = 292px)
+            const takeX = Math.max(288, Math.min(W - 380, Math.round(W * 0.39)));
+
+            return {
+                // Group 1: Map, Ball Appearance, and Ball Placement (top-left L-cluster, touching)
+                'mini-membrane':    { x: 8,   y: 8 },
+                'ball-opacity':     { x: 113, y: 8 },
+                'ball-color':       { x: 218, y: 8 },
+                'place-corners':    { x: 8,   y: 113 },
+                'place-center':     { x: 8,   y: 160 },
+                'remove-balls':     { x: 8,   y: 207 },
+
+                // Group 2: Mesh Surface Appearance (touching) + coupling & boundary companions
+                'wireframe':        { x: 276, y: 8 },
+                'grid-size':        { x: 323, y: 8 },
+                'palette':          { x: 406, y: 8 },
+                'coupling':         { x: 462, y: 8 },
+                'boundary':         { x: 518, y: 8 },
+
+                // Group 3: Brane Physics Sliders (142x84 as-is, touching in signal-flow order)
+                'gain':             { x: 588, y: 8 },
+                'wave-speed':       { x: 731, y: 8 },
+                'damping':          { x: 874, y: 8 },
+
+                // Group 4: Playable Instruments (top-right, touching)
+                'keyboard':         { x: kbX,    y: instY },
+                'synth-pad':        { x: synthX, y: instY },
+
+                // Group 5: Sound Sources (left column, touching vertically)
+                'tab-capture':      { x: 8, y: sY },
+                'file-input':       { x: 8, y: sY + 47 },
+                'mic-input':        { x: 8, y: sY + 94 },
+                'demo-sine':        { x: 8, y: sY + 141 },
+                'demo-loops':       { x: 8, y: sY + 188 },
+
+                // Bottom-left companions + Group 6: Motion & Camera Drift (touching)
+                'clear-all':        { x: 8,   y: bY },
+                'camera-view':      { x: 68,  y: bY },
+                'calm':             { x: 128, y: bY },
+                'freeze':           { x: 175, y: bY },
+                'camera-move':      { x: 222, y: bY },
+
+                // Snapshot companion + Group 7: Take Recorder & Video Export (touching)
+                'export-heightmap': { x: takeX,       y: bY },
+                'take-save':        { x: takeX + 58,  y: bY },
+                'take-load':        { x: takeX + 105, y: bY },
+                'take-record':      { x: takeX + 152, y: bY },
+                'take-replay':      { x: takeX + 199, y: bY },
+                'take-export':      { x: takeX + 246, y: bY },
+
+                // Group 8: View Chrome (bottom-right, touching) + ghostly Hide Tools in lower-right corner
+                'labels':           { x: Math.max(60, W - 54), y: Math.max(274, H - 143) },
+                'fullscreen':       { x: Math.max(60, W - 54), y: Math.max(321, H - 96) },
+                'hide-tools':       { x: Math.max(60, W - 42), y: Math.max(368, H - 42) },
+            };
+        }
+
+        function syncTooltipPlacement(tileEl, x, y, width) {
+            const lbl = tileEl.querySelector('.tile-label');
+            if (!lbl) return;
+            const W = getWidth();
+            const H = getHeight();
+            lbl.classList.toggle('tip-above', y > H * 0.62);
+            lbl.classList.toggle('tip-align-left', x < 84);
+            lbl.classList.toggle('tip-align-right', x + width > W - 84);
+        }
+
+        function relayoutTilesForSize(W, H) {
+            if (!tilesConfig) return;
+            const defaults = computeDefaultPositions(W, H);
+            tilesConfig.tiles.forEach((d) => {
+                const width = d.width || 46;
+                const height = d.height || 46;
+                let pos = tilePositions[d.id];
+                if (!userMovedTiles.has(d.id) || !pos) {
+                    pos = defaults[d.id] || { x: 8, y: 8 };
+                } else {
+                    pos = {
+                        x: Math.max(0, Math.min(Math.max(0, W - width), pos.x)),
+                        y: Math.max(0, Math.min(Math.max(0, H - height), pos.y)),
+                    };
+                }
+                tilePositions[d.id] = pos;
+                const tileEl = controlsEl.querySelector(`.brane-tile-${d.id}`);
+                if (tileEl) {
+                    tileEl.style.left = `${pos.x}px`;
+                    tileEl.style.top = `${pos.y}px`;
+                    syncTooltipPlacement(tileEl, pos.x, pos.y, width);
+                }
+            });
+        }
+
         // Load bundled config and create tiles
         function createTiles() {
             tilesConfig = TILES_CONFIG;
-
-            // Non-overlapping Yabai-friendly layout with vertical label clearance
-            const defaultPositions = {
-                'mini-membrane':    { x: 12,   y: 10 },
-                'tab-capture':      { x: 140,  y: 10 },
-                'mic-input':        { x: 216,  y: 10 },
-                'demo-loops':       { x: 292,  y: 10 },
-                'demo-sine':        { x: 368,  y: 10 },
-                'file-input':       { x: 444,  y: 10 },
-                'export-heightmap': { x: 520,  y: 10 },
-                'palette':          { x: 140,  y: 106 },
-                'coupling':         { x: 216,  y: 106 },
-                'boundary':         { x: 292,  y: 106 },
-                'ball-color':       { x: 368,  y: 106 },
-                'wireframe':        { x: 444,  y: 106 },
-                'freeze':           { x: 520,  y: 106 },
-                'wave-speed':       { x: 594,  y: 10 },
-                'gain':             { x: 746,  y: 10 },
-                'ball-opacity':     { x: 898,  y: 10 },
-                'damping':          { x: 594,  y: 122 },
-                'grid-size':        { x: 746,  y: 122 },
-                'calm':             { x: 898,  y: 122 },
-                'clear-all':        { x: 976,  y: 122 },
-                'labels':           { x: 1050, y: 10 },
-                'fullscreen':       { x: 1050, y: 122 },
-                'place-center':     { x: 12,   y: 160 },
-                'place-corners':    { x: 12,   y: 262 },
-                'camera-view':      { x: 12,   y: 364 },
-                'take-record':      { x: 140,  y: 214 },
-                'take-replay':      { x: 216,  y: 214 },
-                'camera-move':      { x: 292,  y: 214 },
-                'take-save':        { x: 368,  y: 214 },
-                'take-load':        { x: 444,  y: 214 },
-                'take-export':      { x: 520,  y: 214 },
-                'synth-pad':        { x: 12,   y: Math.max(340, getHeight() - 200) },
-                'keyboard':         { x: Math.max(326, Math.round((getWidth() - 320) / 2)), y: Math.max(270, getHeight() - 130) }
-            };
+            const defaults = computeDefaultPositions(getWidth(), getHeight());
             tilesConfig.tiles.forEach(tile => {
-                tilePositions[tile.id] = defaultPositions[tile.id] || { x: 10, y: 10 };
+                tilePositions[tile.id] = defaults[tile.id] || { x: 8, y: 8 };
             });
 
-            // Plain DOM tile creation (no D3)
             controlsEl.classList.toggle('labels-visible', labelsVisible);
+            controlsEl.classList.toggle('tools-hidden', controlsHidden);
             controlsEl.textContent = '';
 
             tilesConfig.tiles.forEach((d) => {
                 const tile = doc.createElement('div');
-                const width = d.width || 60;
-                const height = d.height || 60;
+                const width = d.width || 46;
+                const height = d.height || 46;
                 tile.className = width > 100
                     ? `control-tile wide-tile brane-tile-${d.id}`
                     : `control-tile brane-tile-${d.id}`;
@@ -2958,6 +3243,7 @@ export function mount(element, options = {}) {
                 tile.style.height = `${height}px`;
                 tile.style.left = `${tilePositions[d.id].x}px`;
                 tile.style.top = `${tilePositions[d.id].y}px`;
+                applyTileAccent(tile, d.color || '#00e5ff');
 
                 attachTileDrag(tile, d);
 
@@ -2972,8 +3258,10 @@ export function mount(element, options = {}) {
 
                 controlsEl.appendChild(tile);
                 createTileContent(d, visual, label);
+                syncTooltipPlacement(tile, tilePositions[d.id].x, tilePositions[d.id].y, width);
             });
 
+            refreshBallVisuals();
             updateToggleStates();
         }
 
@@ -3001,9 +3289,14 @@ export function mount(element, options = {}) {
                     tile.style.left = `${x}px`;
                     tile.style.top = `${y}px`;
                     tilePositions[d.id] = { x, y };
+                    userMovedTiles.add(d.id);
+                    syncTooltipPlacement(tile, x, y, width);
                 };
 
                 const onUp = () => {
+                    if (moved) {
+                        tile._justDraggedUntil = sched.now() + 90;
+                    }
                     tile.classList.remove('dragging');
                     doc.removeEventListener(moveEvent, onMove);
                     endEvents.forEach(ev => doc.removeEventListener(ev, onUp));
@@ -3044,76 +3337,65 @@ export function mount(element, options = {}) {
 
         // ATOMIC TILE CREATORS - One control per tile, no labels
 
-        // Toggle tile - circular button with icon, glows when active
+        // Toggle tile: outer .control-tile owns the single border; SVG icon sits cleanly inside
         function createToggleTile(visual, tileData) {
+            const tileEl = visual.parentElement;
             const button = doc.createElement('div');
             button.style.cssText = `
                 width: 100%; height: 100%;
-                background: rgba(${hexToRgb(tileData.color)}, 0.2);
-                border: 2px solid ${tileData.color};
-                border-radius: 50%;
+                background: transparent;
+                border: none;
+                border-radius: 7px;
                 cursor: pointer;
-                transition: all 0.2s;
+                transition: transform 0.12s ease, color 0.15s ease;
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: 24px;
                 color: ${tileData.color};
-                font-weight: bold;
                 position: relative;
             `;
-            button.textContent = tileData.icon;
 
-            // Add waveform canvas (hidden by default)
+            const iconEl = doc.createElement('span');
+            iconEl.style.cssText = 'display:flex;align-items:center;justify-content:center;pointer-events:none;';
+            const iconSize = tileData.id === 'hide-tools' ? 16 : 20;
+            const initIcon = (tileData.id === 'hide-tools' && controlsHidden) ? 'eye-off' : tileData.icon;
+            iconEl.innerHTML = renderIconSvg(initIcon, iconSize);
+            button.appendChild(iconEl);
+            button.iconEl = iconEl;
+
+            // Compact waveform canvas for live audio source tiles (hidden by default)
             const canvas = doc.createElement('canvas');
-            canvas.width = 48;
-            canvas.height = 20;
+            canvas.width = 38;
+            canvas.height = 12;
             canvas.style.cssText = `
                 position: absolute;
                 bottom: 2px;
                 left: 50%;
                 transform: translateX(-50%);
-                width: 48px;
-                height: 20px;
-                border-radius: 3px;
+                width: 38px;
+                height: 12px;
+                border-radius: 2px;
                 display: none;
                 pointer-events: none;
             `;
             button.appendChild(canvas);
             button.waveformCanvas = canvas;
 
-            if (tileData.action === 'toggleLabels') {
-                button.style.fontSize = '13px';
-                button.style.letterSpacing = '1px';
-            }
-
             button.addEventListener('click', () => {
-                if (typeof actions[tileData.action] === 'function') {
+                if (tileEl && tileEl._justDraggedUntil > sched.now()) return;
+                if (tileData.action === 'toggleToolsHidden') {
+                    toggleToolsHidden();
+                } else if (typeof actions[tileData.action] === 'function') {
                     actions[tileData.action]();
                 } else if (tileData.action === 'captureTab') {
-                    if (!tabAudioActive) {
-                        captureTabAudio();
-                    } else {
-                        stopTabAudio();
-                    }
+                    if (!tabAudioActive) captureTabAudio();
+                    else stopTabAudio();
                 } else if (tileData.action === 'toggleDemo') {
                     toggleDemo();
                 } else if (tileData.action === 'toggleWireframe') {
                     toggleWireframe();
                 }
-
                 updateToggleStates();
-            });
-
-            button.addEventListener('mouseenter', () => {
-                button.style.background = `rgba(${hexToRgb(tileData.color)}, 0.4)`;
-                button.style.boxShadow = `0 0 20px ${tileData.color}`;
-            });
-
-            button.addEventListener('mouseleave', () => {
-                const isActive = getToggleState(tileData.action);
-                button.style.background = `rgba(${hexToRgb(tileData.color)}, ${isActive ? 0.5 : 0.2})`;
-                button.style.boxShadow = isActive ? `0 0 15px ${tileData.color}` : 'none';
             });
 
             visual.appendChild(button);
@@ -3121,38 +3403,41 @@ export function mount(element, options = {}) {
             visual.tileData = tileData;
         }
 
-        // Button tile - momentary action, no state
+        // Button tile: momentary action, single outer tile border, SVG icon or visual diagram
         function createButtonTile(visual, tileData) {
+            const tileEl = visual.parentElement;
             const button = doc.createElement('div');
             button.style.cssText = `
                 width: 100%; height: 100%;
-                background: rgba(${hexToRgb(tileData.color)}, 0.2);
-                border: 2px solid ${tileData.color};
-                border-radius: ${tileData.action === 'clearAll' ? '50%' : '8px'};
+                background: transparent;
+                border: none;
+                border-radius: 7px;
                 cursor: pointer;
-                transition: all 0.2s;
+                transition: transform 0.12s ease, color 0.15s ease;
                 display: flex;
                 align-items: center;
                 justify-content: center;
-                font-size: 24px;
                 color: ${tileData.color};
                 position: relative;
             `;
-            button.textContent = tileData.icon;
 
-            // Add waveform canvas for audio buttons (hidden by default)
+            const iconEl = doc.createElement('span');
+            iconEl.style.cssText = 'display:flex;align-items:center;justify-content:center;pointer-events:none;width:100%;height:100%;';
+            button.appendChild(iconEl);
+            button.iconEl = iconEl;
+
             if (tileData.action === 'playLoop' || tileData.action === 'loadFile') {
                 const canvas = doc.createElement('canvas');
-                canvas.width = 48;
-                canvas.height = 20;
+                canvas.width = 38;
+                canvas.height = 12;
                 canvas.style.cssText = `
                     position: absolute;
-                    bottom: 4px;
+                    bottom: 2px;
                     left: 50%;
                     transform: translateX(-50%);
-                    width: 48px;
-                    height: 20px;
-                    border-radius: 3px;
+                    width: 38px;
+                    height: 12px;
+                    border-radius: 2px;
                     display: none;
                     pointer-events: none;
                 `;
@@ -3162,70 +3447,50 @@ export function mount(element, options = {}) {
 
             if (tileData.action === 'cyclePalette') {
                 button.classList.add('palette-btn');
-                button.textContent = '';
                 const sw = doc.createElement('div');
-                sw.style.cssText = 'width: 70%; height: 40%; border-radius: 4px; pointer-events: none;';
+                sw.style.cssText = 'width: 72%; height: 48%; border-radius: 4px; pointer-events: none;';
                 sw.style.background = paletteCss(PALETTES[paletteIndex]);
-                button.appendChild(sw);
+                iconEl.appendChild(sw);
                 button.paletteSwatch = sw;
-                button.title = `Colours: ${PALETTES[paletteIndex].name} (click for next)`;
             } else if (tileData.action === 'cycleCoupling') {
                 button.classList.add('coupling-btn');
-                button.style.fontSize = '13px';
-                button.style.fontWeight = '700';
-                button.style.letterSpacing = '1px';
-                const mode = COUPLING_MODES[couplingModeIndex];
-                button.textContent = mode.badge;
-                button.title = `Actuator: ${mode.desc} (click or press B for next)`;
+                iconEl.innerHTML = renderCouplingSvg(COUPLING_MODES[couplingModeIndex].id, BALL_COLORS[ballColorIndex]);
             } else if (tileData.action === 'cycleBoundary') {
                 button.classList.add('boundary-btn');
-                button.style.fontSize = '13px';
-                button.style.fontWeight = '700';
-                button.style.letterSpacing = '1px';
-                const mode = BOUNDARY_MODES[boundaryModeIndex];
-                button.textContent = mode.badge;
-                button.title = `${mode.label} — ${mode.desc} (click for next)`;
+                iconEl.innerHTML = renderBoundarySvg(BOUNDARY_MODES[boundaryModeIndex].id);
             } else if (tileData.action === 'cycleBallColor') {
                 button.classList.add('ball-color-btn');
-                button.textContent = '';
                 const entry = BALL_COLORS[ballColorIndex];
                 const sw = doc.createElement('div');
-                sw.style.cssText = 'width: 28px; height: 28px; border-radius: 50%; pointer-events: none; box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);';
+                sw.style.cssText = 'width: 22px; height: 22px; border-radius: 50%; pointer-events: none; box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);';
                 sw.style.background = ballColorSwatchCss(entry);
-                button.appendChild(sw);
+                iconEl.appendChild(sw);
                 button.ballSwatch = sw;
-                button.title = `Ball color: ${entry.name} (click for next)`;
-            } else if (tileData.action === 'calmMembrane') {
-                button.title = 'Calm waves (flatten membrane, keep actuators and audio)';
-            } else if (tileData.action === 'clearAll') {
-                button.title = 'Stop audio/demo, remove actuators and collectors, flatten membrane';
-            } else if (tileData.action === 'exportHeightmap') {
-                button.title = 'Export heightmap PNG';
-            } else if (tileData.action === 'placeCenterBall') {
-                button.title = 'Put one ball in the centre (replaces balls)';
             } else if (tileData.action === 'placeCornerBalls') {
-                button.title = 'Put a ball centred on each corner (replaces balls)';
-            } else if (tileData.action === 'cycleCameraView') {
-                button.title = 'Next camera view (keys 1-5 jump to views)';
-            } else if (tileData.action === 'cycleCameraMove') {
-                button.title = 'Next cinematic camera move';
-            } else if (tileData.action === 'saveTake') {
-                button.title = 'Save recorded take (.brane-take)';
-            } else if (tileData.action === 'loadTake') {
-                button.title = 'Load a .brane-take file';
-            } else if (tileData.action === 'exportVideo') {
-                button.title = 'Replay take and export video';
+                iconEl.innerHTML = renderBallPresetSvg('corners', BALL_COLORS[ballColorIndex]);
+            } else if (tileData.action === 'placeCenterBall') {
+                iconEl.innerHTML = renderBallPresetSvg('center', BALL_COLORS[ballColorIndex]);
+            } else if (tileData.action === 'clearActuators') {
+                iconEl.innerHTML = renderBallPresetSvg('remove', BALL_COLORS[ballColorIndex]);
+            } else {
+                iconEl.innerHTML = renderIconSvg(tileData.icon, 20);
             }
 
             button.addEventListener('click', () => {
+                if (tileEl && tileEl._justDraggedUntil > sched.now()) return;
                 if (tileData.action === 'loadFile') {
                     loadAudioFile();
                 } else if (tileData.action === 'playLoop') {
                     playLoop();
                 } else if (tileData.action === 'calmMembrane') {
                     calmMembrane();
+                    emitControlChange('calmMembrane', true);
                 } else if (tileData.action === 'clearAll') {
                     stopAndClearAll();
+                    emitControlChange('stopAndClearAll', true);
+                } else if (tileData.action === 'clearActuators') {
+                    clearActuators();
+                    emitControlChange('removeBalls', true);
                 } else if (tileData.action === 'cyclePalette') {
                     cyclePalette();
                 } else if (tileData.action === 'cycleCoupling') {
@@ -3236,12 +3501,16 @@ export function mount(element, options = {}) {
                     cycleBallColor();
                 } else if (tileData.action === 'placeCenterBall') {
                     placeCenterBall();
+                    emitControlChange('placeCenterBall', true);
                 } else if (tileData.action === 'placeCornerBalls') {
                     placeCornerBalls();
+                    emitControlChange('placeCornerBalls', true);
                 } else if (tileData.action === 'cycleCameraView') {
                     cycleCameraView();
+                    emitControlChange('cameraView', CAMERA_VIEWS[cameraViewIndex].id);
                 } else if (tileData.action === 'cycleCameraMove') {
                     cycleCameraMove();
+                    emitControlChange('cameraMove', CAMERA_MOVES[cameraMoveIndex].id);
                 } else if (tileData.action === 'saveTake') {
                     saveTake();
                 } else if (tileData.action === 'loadTake') {
@@ -3260,21 +3529,15 @@ export function mount(element, options = {}) {
             });
 
             button.addEventListener('mousedown', () => {
-                button.style.transform = 'scale(0.9)';
+                button.style.transform = 'scale(0.92)';
             });
 
             button.addEventListener('mouseup', () => {
                 button.style.transform = 'scale(1)';
             });
 
-            button.addEventListener('mouseenter', () => {
-                button.style.background = `rgba(${hexToRgb(tileData.color)}, 0.4)`;
-                button.style.boxShadow = `0 0 20px ${tileData.color}`;
-            });
-
             button.addEventListener('mouseleave', () => {
-                button.style.background = `rgba(${hexToRgb(tileData.color)}, 0.2)`;
-                button.style.boxShadow = 'none';
+                button.style.transform = 'scale(1)';
             });
 
             visual.appendChild(button);
@@ -3389,34 +3652,34 @@ export function mount(element, options = {}) {
             ctx.fillText(label, w - 2, h - 2);
         }
 
-        // Slider tile — waveform canvas + scrubber
+        // Slider tile: waveform/preview canvas + scrubber, ComfyUI mousewheel anywhere on tile
         function createSliderTile(visual, tileData) {
-            const names = { waveSpeed: 'Tension / Speed', damping: 'Damping', actuatorGain: 'Actuator Gain', gridResolution: 'Mesh Grid', ballOpacity: 'Ball Opacity' };
-            const tileEl = visual.closest('.control-tile') || visual.parentElement;
-            tileEl.title = `${names[tileData.variable] || tileData.variable} — right-click to inspect`;
+            const tileEl = visual.parentElement;
+            const compact = (tileData.height || 84) <= 54;
 
-            visual.style.cssText += 'flex-direction: column; justify-content: flex-end; padding: 6px; gap: 5px;';
+            visual.style.cssText += compact
+                ? 'flex-direction: column; justify-content: flex-end; padding: 4px 6px; gap: 3px;'
+                : 'flex-direction: column; justify-content: flex-end; padding: 6px; gap: 5px;';
 
-            // Waveform canvas
             const canvas = doc.createElement('canvas');
-            canvas.width = (tileData.width || 160) - 12;
-            canvas.height = (tileData.height || 90) - 28;
-            canvas.style.cssText = 'width: 100%; flex: 1; display: block; cursor: default;';
+            canvas.width = Math.max(32, (tileData.width || 142) - 12);
+            canvas.height = Math.max(18, (tileData.height || 84) - (compact ? 16 : 28));
+            canvas.style.cssText = 'width: 100%; flex: 1; display: block; cursor: pointer;';
             visual.appendChild(canvas);
 
-            // Slider track
             const track = doc.createElement('div');
             track.style.cssText = `
                 width: 100%; height: 4px;
-                background: rgba(${hexToRgb(tileData.color)}, 0.2);
+                background: rgba(${hexToRgb(tileData.color)}, 0.22);
                 border-radius: 2px; position: relative; cursor: pointer; flex-shrink: 0;
             `;
 
             const initialPercent = valueToPct(tileData.default, tileData);
+            const thumbPx = compact ? 9 : 12;
             const thumb = doc.createElement('div');
             thumb.style.cssText = `
                 position: absolute;
-                width: 12px; height: 12px;
+                width: ${thumbPx}px; height: ${thumbPx}px;
                 background: ${tileData.color};
                 border-radius: 50%;
                 left: ${initialPercent * 100}%;
@@ -3428,36 +3691,54 @@ export function mount(element, options = {}) {
             track.appendChild(thumb);
             visual.appendChild(track);
 
-            // Initialize variable and draw
             params[tileData.variable] = tileData.default;
             drawParamWaveform(canvas, tileData, tileData.default);
 
-            function updateSlider(value) {
+            function updateSlider(value, immediateMesh = false) {
                 value = Math.max(tileData.min, Math.min(tileData.max, value));
+                if (tileData.variable === 'gridResolution') value = Math.round(value);
                 params[tileData.variable] = value;
                 const pct = valueToPct(value, tileData);
                 thumb.style.left = `${pct * 100}%`;
                 drawParamWaveform(canvas, tileData, value);
                 if (tileData.variable === 'gridResolution') {
                     clearTimeout(rebuildThrottle);
-                    rebuildThrottle = setTimeout(() => rebuildMesh(value), 400);
+                    if (immediateMesh) rebuildMesh(value);
+                    else rebuildThrottle = setTimeout(() => rebuildMesh(value), 320);
                 }
+                emitControlChange(tileData.variable, value);
             }
 
-            let isDragging = false;
-            thumb.addEventListener('mousedown', (e) => {
+            function refreshColor(newHex) {
+                tileData.color = newHex;
+                applyTileAccent(tileEl, newHex);
+                track.style.background = `rgba(${hexToRgb(newHex)}, 0.22)`;
+                thumb.style.background = newHex;
+                thumb.style.boxShadow = `0 0 8px ${newHex}`;
+                drawParamWaveform(canvas, tileData, params[tileData.variable]);
+            }
+
+            sliderRegistry.set(tileData.variable, {
+                tileEl,
+                tileData,
+                canvas,
+                track,
+                thumb,
+                updateSlider,
+                refreshColor,
+            });
+
+            function beginScrub(e) {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                isDragging = true;
-                thumb.style.transform = 'translate(-50%, -50%) scale(1.3)';
+                thumb.style.transform = 'translate(-50%, -50%) scale(1.28)';
                 const rect = track.getBoundingClientRect();
-                function onMove(e) {
-                    if (!isDragging) return;
-                    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                function onMove(ev) {
+                    const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
                     updateSlider(pctToValue(pct, tileData));
                 }
                 function onUp() {
-                    isDragging = false;
                     thumb.style.transform = 'translate(-50%, -50%)';
                     doc.removeEventListener('mousemove', onMove);
                     doc.removeEventListener('mouseup', onUp);
@@ -3465,20 +3746,26 @@ export function mount(element, options = {}) {
                 onMove(e);
                 doc.addEventListener('mousemove', onMove, { signal });
                 doc.addEventListener('mouseup', onUp, { signal });
-            });
+            }
 
-            track.addEventListener('wheel', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const curPct = valueToPct(params[tileData.variable], tileData);
-                updateSlider(pctToValue(curPct + (e.deltaY < 0 ? 0.02 : -0.02), tileData));
-            }, { passive: false });
+            thumb.addEventListener('mousedown', beginScrub, { signal });
+            track.addEventListener('mousedown', beginScrub, { signal });
 
-            track.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                openSliderInspector(tileData, thumb, track, canvas);
-            });
+            if (tileEl) {
+                tileEl.addEventListener('wheel', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const step = e.shiftKey ? 0.005 : 0.025;
+                    const curPct = valueToPct(params[tileData.variable], tileData);
+                    updateSlider(pctToValue(curPct + (e.deltaY < 0 ? step : -step), tileData));
+                }, { passive: false, signal });
+
+                tileEl.addEventListener('contextmenu', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openSliderInspector(tileData, thumb, track, canvas);
+                }, { signal });
+            }
 
             track._tileData = tileData;
             track._thumb = thumb;
@@ -3519,13 +3806,13 @@ export function mount(element, options = {}) {
             panel.classList.add('visible');
 
             // Live update loop
-            cancelAnimationFrame(inspectorAnimFrame);
+            sched.cancelAnimationFrame(inspectorAnimFrame);
             function updateLoop() {
                 if (!panel.classList.contains('visible')) return;
                 syncInspectorUI();
-                inspectorAnimFrame = requestAnimationFrame(updateLoop);
+                inspectorAnimFrame = sched.requestAnimationFrame(updateLoop);
             }
-            inspectorAnimFrame = requestAnimationFrame(updateLoop);
+            inspectorAnimFrame = sched.requestAnimationFrame(updateLoop);
         }
 
         function syncInspectorUI() {
@@ -3547,10 +3834,16 @@ export function mount(element, options = {}) {
             if (!inspectorTarget) return;
             const { tileData, thumb, canvas } = inspectorTarget;
             val = Math.max(tileData.min, Math.min(tileData.max, val));
+            if (tileData.variable === 'gridResolution') val = Math.round(val);
             params[tileData.variable] = val;
             const pct = valueToPct(val, tileData);
             thumb.style.left = (pct * 100) + '%';
             if (canvas) drawParamWaveform(canvas, tileData, val);
+            if (tileData.variable === 'gridResolution') {
+                clearTimeout(rebuildThrottle);
+                rebuildThrottle = setTimeout(() => rebuildMesh(val), 320);
+            }
+            emitControlChange(tileData.variable, val);
         }
 
         // Inspector big slider drag
@@ -3581,27 +3874,68 @@ export function mount(element, options = {}) {
             }, { passive: false, signal });
         })();
 
-        // Inspector value input
-        inspectorEl.querySelector('.inspector-val-input').addEventListener('change', e => {
+        // ComfyUI-style hover wheel on inspector panel and number boxes
+        inspectorEl.addEventListener('wheel', e => { e.stopPropagation(); }, { signal });
+
+        const inspValInput = inspectorEl.querySelector('.inspector-val-input');
+        const inspMinInput = inspectorEl.querySelector('.inspector-min-input');
+        const inspMaxInput = inspectorEl.querySelector('.inspector-max-input');
+
+        inspValInput.addEventListener('change', e => {
             const v = parseFloat(e.target.value);
             if (!isNaN(v)) setInspectorValue(v);
         }, { signal });
+        inspValInput.addEventListener('wheel', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!inspectorTarget) return;
+            const { tileData } = inspectorTarget;
+            const step = e.shiftKey ? 0.004 : 0.02;
+            const curPct = valueToPct(params[tileData.variable], tileData);
+            const next = pctToValue(curPct + (e.deltaY < 0 ? step : -step), tileData);
+            setInspectorValue(next);
+            inspValInput.value = params[tileData.variable].toPrecision(6);
+        }, { passive: false, signal });
 
-        // Inspector min/max inputs
-        inspectorEl.querySelector('.inspector-min-input').addEventListener('change', e => {
+        inspMinInput.addEventListener('change', e => {
             if (!inspectorTarget) return;
             const v = parseFloat(e.target.value);
             if (!isNaN(v) && v < inspectorTarget.tileData.max) {
                 inspectorTarget.tileData.min = v;
             }
         }, { signal });
-        inspectorEl.querySelector('.inspector-max-input').addEventListener('change', e => {
+        inspMinInput.addEventListener('wheel', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!inspectorTarget) return;
+            const span = Math.max(1e-4, Math.abs(inspectorTarget.tileData.max - inspectorTarget.tileData.min));
+            const delta = (e.deltaY < 0 ? 1 : -1) * span * (e.shiftKey ? 0.01 : 0.05);
+            const next = inspectorTarget.tileData.min + delta;
+            if (next < inspectorTarget.tileData.max) {
+                inspectorTarget.tileData.min = Number(next.toPrecision(6));
+                inspMinInput.value = inspectorTarget.tileData.min;
+            }
+        }, { passive: false, signal });
+
+        inspMaxInput.addEventListener('change', e => {
             if (!inspectorTarget) return;
             const v = parseFloat(e.target.value);
             if (!isNaN(v) && v > inspectorTarget.tileData.min) {
                 inspectorTarget.tileData.max = v;
             }
         }, { signal });
+        inspMaxInput.addEventListener('wheel', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!inspectorTarget) return;
+            const span = Math.max(1e-4, Math.abs(inspectorTarget.tileData.max - inspectorTarget.tileData.min));
+            const delta = (e.deltaY < 0 ? 1 : -1) * span * (e.shiftKey ? 0.01 : 0.05);
+            const next = inspectorTarget.tileData.max + delta;
+            if (next > inspectorTarget.tileData.min) {
+                inspectorTarget.tileData.max = Number(next.toPrecision(6));
+                inspMaxInput.value = inspectorTarget.tileData.max;
+            }
+        }, { passive: false, signal });
 
         // Inspector reset button
         inspectorEl.querySelector('.inspector-reset').addEventListener('click', () => {
@@ -3616,7 +3950,7 @@ export function mount(element, options = {}) {
         // Inspector close button
         inspectorEl.querySelector('.inspector-close').addEventListener('click', () => {
             inspectorEl.classList.remove('visible');
-            cancelAnimationFrame(inspectorAnimFrame);
+            sched.cancelAnimationFrame(inspectorAnimFrame);
             inspectorTarget = null;
         }, { signal });
 
@@ -3658,19 +3992,23 @@ export function mount(element, options = {}) {
             if (action === 'toggleWireframe') return material.wireframe;
             if (action === 'toggleFreeze') return physics.frozen;
             if (action === 'toggleLabels') return labelsVisible;
+            if (action === 'toggleToolsHidden') return controlsHidden;
             if (action === 'toggleRecord') return isRecording;
             if (action === 'toggleReplay') return !!(replay && replay.active);
             return false;
         }
 
-        // Update all toggle button states
+        // Update all toggle button states on the outer single-border .control-tile
         function updateToggleStates() {
             controlsEl.querySelectorAll('.control-tile').forEach(tile => {
                 const visual = tile.querySelector('.param-visual');
-                if (visual && visual.button && visual.tileData && visual.tileData.type === 'toggle') {
+                if (visual && visual.tileData && visual.tileData.type === 'toggle') {
+                    if (visual.tileData.id === 'hide-tools') {
+                        tile.classList.remove('tile-active');
+                        return;
+                    }
                     const isActive = getToggleState(visual.tileData.action);
-                    visual.button.style.background = `rgba(${hexToRgb(visual.tileData.color)}, ${isActive ? 0.5 : 0.2})`;
-                    visual.button.style.boxShadow = isActive ? `0 0 15px ${visual.tileData.color}` : 'none';
+                    tile.classList.toggle('tile-active', isActive);
                 }
             });
         }
@@ -3767,6 +4105,19 @@ export function mount(element, options = {}) {
             instGroup.appendChild(instDown);
             instGroup.appendChild(instLabel);
             instGroup.appendChild(instUp);
+
+            container.addEventListener('wheel', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false, signal });
+            octaveGroup.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                keyboardOctave = Math.max(1, Math.min(7, keyboardOctave + (e.deltaY < 0 ? 1 : -1)));
+                updateKeyboardDisplay();
+            }, { passive: false, signal });
+            instGroup.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                instLabel.textContent = switchInstrument(e.deltaY < 0 ? 1 : -1);
+            }, { passive: false, signal });
 
             topBar.appendChild(octaveGroup);
             topBar.appendChild(kbToggle);
@@ -3967,12 +4318,25 @@ export function mount(element, options = {}) {
             waveNext.textContent = '▶';
             waveNext.style.cssText = 'cursor: pointer; opacity: 0.75; padding: 0 3px;';
 
+            container.addEventListener('wheel', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false, signal });
+
+            syncSynthWaveUI = () => {
+                waveLabel.textContent = SYNTH_WAVE_LABELS[synthPatch.wave];
+                updatePadSub();
+            };
+
             function stepWave(dir) {
                 const idx = SYNTH_WAVES.indexOf(synthPatch.wave);
                 synthPatch.wave = SYNTH_WAVES[(idx + dir + SYNTH_WAVES.length) % SYNTH_WAVES.length];
-                waveLabel.textContent = SYNTH_WAVE_LABELS[synthPatch.wave];
-                updatePadSub();
+                syncSynthWaveUI();
+                emitControlChange('synth.wave', synthPatch.wave);
             }
+
+            waveRow.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                stepWave(e.deltaY < 0 ? 1 : -1);
+            }, { passive: false, signal });
             const stopOnly = (e) => { e.stopPropagation(); };
             wavePrev.addEventListener('mousedown', stopOnly);
             wavePrev.addEventListener('touchstart', stopOnly, { passive: true });
@@ -4021,19 +4385,21 @@ export function mount(element, options = {}) {
                 const readout = doc.createElement('span');
                 readout.style.cssText = 'font-size: 9px; width: 34px; flex-shrink: 0; text-align: right; opacity: 0.9;';
 
-                function applyValue(v) {
+                function applyValue(v, emit = false) {
                     synthPatch[c.key] = v;
                     thumb.style.left = `${synthCtrlToPct(c, v) * 100}%`;
                     readout.textContent = c.fmt(v);
                     if (c.key === 'note') updatePadSub();
+                    if (emit) emitControlChange(`synth.${c.key}`, v);
                 }
-                applyValue(synthPatch[c.key]);
+                synthSliderUpdaters.set(c.key, applyValue);
+                applyValue(synthPatch[c.key], false);
 
                 function setFromClientX(clientX) {
                     const rect = track.getBoundingClientRect();
                     if (rect.width <= 0) return;
                     const pct = (clientX - rect.left) / rect.width;
-                    applyValue(synthPctToCtrl(c, pct));
+                    applyValue(synthPctToCtrl(c, pct), true);
                 }
 
                 track.addEventListener('mousedown', (e) => {
@@ -4066,12 +4432,18 @@ export function mount(element, options = {}) {
                     doc.addEventListener('touchcancel', onEnd, { signal });
                 }, { passive: false });
 
-                track.addEventListener('wheel', (e) => {
+                row.addEventListener('wheel', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (c.key === 'note') {
+                        const nextNote = Math.max(c.min, Math.min(c.max, Math.round(synthPatch.note + (e.deltaY < 0 ? 1 : -1))));
+                        applyValue(nextNote, true);
+                        return;
+                    }
+                    const step = e.shiftKey ? 0.005 : 0.025;
                     const curPct = synthCtrlToPct(c, synthPatch[c.key]);
-                    applyValue(synthPctToCtrl(c, curPct + (e.deltaY < 0 ? 0.02 : -0.02)));
-                }, { passive: false });
+                    applyValue(synthPctToCtrl(c, curPct + (e.deltaY < 0 ? step : -step)), true);
+                }, { passive: false, signal });
 
                 row.appendChild(lbl);
                 row.appendChild(track);
@@ -4165,11 +4537,16 @@ export function mount(element, options = {}) {
         // Handle resize for container or explicit handle.resize(w, h)
         function handleResize(explicitW, explicitH) {
             if (disposed) return;
-            const w = (typeof explicitW === 'number' && explicitW > 0) ? explicitW : getWidth();
-            const h = (typeof explicitH === 'number' && explicitH > 0) ? explicitH : getHeight();
+            const hasW = typeof explicitW === 'number' && explicitW > 0;
+            const hasH = typeof explicitH === 'number' && explicitH > 0;
+            if (hasW) { try { root.clientWidth = explicitW; } catch {} }
+            if (hasH) { try { root.clientHeight = explicitH; } catch {} }
+            const w = hasW ? explicitW : getWidth();
+            const h = hasH ? explicitH : getHeight();
             camera.aspect = w / h;
             camera.updateProjectionMatrix();
             renderer.setSize(w, h);
+            relayoutTilesForSize(w, h);
         }
 
         let resizeObserver = null;
@@ -4219,8 +4596,212 @@ export function mount(element, options = {}) {
             keyboardNoteOn,
             keyboardNoteOff,
             synthNoteOn,
-            synthNoteOff
+            synthNoteOff,
+            toggleToolsHidden,
+            setToolsHidden,
         };
+
+        function getControlValue(idOrAddr) {
+            const desc = resolveControlDescriptor(idOrAddr, oscPrefix);
+            const id = desc ? desc.id : idOrAddr;
+            switch (id) {
+                case 'waveSpeed': return params.waveSpeed;
+                case 'damping': return params.damping;
+                case 'actuatorGain': return params.actuatorGain;
+                case 'ballOpacity': return params.ballOpacity;
+                case 'gridResolution': return gridSize;
+                case 'wireframe': return material.wireframe;
+                case 'frozen': return physics.frozen;
+                case 'demoMode': return demoMode;
+                case 'labelsVisible': return labelsVisible;
+                case 'controlsVisible': return !controlsHidden;
+                case 'recording': return isRecording;
+                case 'replaying': return !!(replay && replay.active);
+                case 'palette': return PALETTES[paletteIndex].id;
+                case 'coupling': return COUPLING_MODES[couplingModeIndex].id;
+                case 'boundary': return BOUNDARY_MODES[boundaryModeIndex].id;
+                case 'ballColor': return BALL_COLORS[ballColorIndex].id;
+                case 'cameraView': return CAMERA_VIEWS[cameraViewIndex].id;
+                case 'cameraMove': return CAMERA_MOVES[cameraMoveIndex].id;
+                case 'synth.wave': return synthPatch.wave;
+                case 'synth.note': return synthPatch.note;
+                case 'synth.cutoff': return synthPatch.cutoff;
+                case 'synth.resonance': return synthPatch.resonance;
+                case 'synth.attack': return synthPatch.attack;
+                case 'synth.decay': return synthPatch.decay;
+                case 'synth.sustain': return synthPatch.sustain;
+                case 'synth.release': return synthPatch.release;
+                default: return undefined;
+            }
+        }
+
+        function getValues() {
+            const out = {};
+            for (const c of BRANE_CONTROLS) {
+                if (c.type !== 'trigger') {
+                    out[c.id] = getControlValue(c.id);
+                }
+            }
+            out.actuators = actuators.map(a => ({ id: a.id, x: a.x, y: a.y, channel: a.channel }));
+            return out;
+        }
+
+        function triggerControl(idOrAddr, ...args) {
+            const desc = resolveControlDescriptor(idOrAddr, oscPrefix);
+            const id = desc ? desc.id : idOrAddr;
+            suppressControlEcho++;
+            try {
+                switch (id) {
+                    case 'placeCenterBall': return placeCenterBall();
+                    case 'placeCornerBalls': return placeCornerBalls();
+                    case 'removeBalls': return clearActuators();
+                    case 'calmMembrane': return calmMembrane();
+                    case 'stopAndClearAll': return stopAndClearAll();
+                    case 'synthNoteOn': return synthNoteOn();
+                    case 'synthNoteOff': return synthNoteOff();
+                    case 'addActuator': return addActuator(...args);
+                    case 'keyboardNoteOn': return keyboardNoteOn(...args);
+                    case 'keyboardNoteOff': return keyboardNoteOff(...args);
+                    default: return undefined;
+                }
+            } finally {
+                suppressControlEcho--;
+            }
+        }
+
+        function setControl(idOrObj, rawValue) {
+            if (idOrObj && typeof idOrObj === 'object') {
+                for (const [k, v] of Object.entries(idOrObj)) {
+                    if (k === 'actuators' && Array.isArray(v)) {
+                        clearActuators();
+                        for (const a of v) {
+                            if (a && typeof a.x === 'number' && typeof a.y === 'number') {
+                                addActuator(a.x, a.y, a.channel || 'mono');
+                            }
+                        }
+                    } else {
+                        setControl(k, v);
+                    }
+                }
+                return;
+            }
+            if (idOrObj === 'actuators' && Array.isArray(rawValue)) {
+                clearActuators();
+                for (const a of rawValue) {
+                    if (a && typeof a.x === 'number' && typeof a.y === 'number') {
+                        addActuator(a.x, a.y, a.channel || 'mono');
+                    }
+                }
+                return;
+            }
+
+            const desc = resolveControlDescriptor(idOrObj, oscPrefix);
+            if (!desc) return;
+            if (desc.type === 'trigger') {
+                triggerControl(desc.id);
+                return;
+            }
+            const val = conformControlValue(desc, rawValue);
+            if (val === undefined) return;
+
+            suppressControlEcho++;
+            try {
+                switch (desc.id) {
+                    case 'waveSpeed':
+                    case 'damping':
+                    case 'actuatorGain':
+                    case 'ballOpacity':
+                    case 'gridResolution': {
+                        const s = sliderRegistry.get(desc.id);
+                        if (s) {
+                            s.updateSlider(val, desc.id === 'gridResolution');
+                        } else {
+                            params[desc.id] = val;
+                            if (desc.id === 'waveSpeed') physics.waveSpeed = val;
+                            if (desc.id === 'damping') physics.damping = val;
+                            if (desc.id === 'gridResolution') rebuildMesh(val);
+                        }
+                        break;
+                    }
+                    case 'wireframe':
+                        material.wireframe = val;
+                        updateToggleStates();
+                        break;
+                    case 'frozen':
+                        physics.setFrozen(val);
+                        updateToggleStates();
+                        break;
+                    case 'demoMode':
+                        if (demoMode !== val) toggleDemo();
+                        break;
+                    case 'labelsVisible':
+                        setLabelsVisible(val);
+                        break;
+                    case 'controlsVisible':
+                        setToolsHidden(!val);
+                        break;
+                    case 'recording':
+                        if (val && !isRecording) startRecording();
+                        else if (!val && isRecording) stopRecording();
+                        updateToggleStates();
+                        break;
+                    case 'replaying':
+                        if (val && !(replay && replay.active) && currentTake) startReplay(currentTake);
+                        else if (!val && replay && replay.active) stopReplay();
+                        updateToggleStates();
+                        break;
+                    case 'palette': {
+                        const idx = PALETTES.findIndex(p => p.id === val || p.name.toLowerCase() === val);
+                        if (idx >= 0) setPaletteIndex(idx);
+                        break;
+                    }
+                    case 'coupling': {
+                        const idx = COUPLING_MODES.findIndex(m => m.id === val);
+                        if (idx >= 0) setCouplingIndex(idx);
+                        break;
+                    }
+                    case 'boundary': {
+                        const idx = BOUNDARY_MODES.findIndex(m => m.id === val);
+                        if (idx >= 0) setBoundaryIndex(idx);
+                        break;
+                    }
+                    case 'ballColor': {
+                        const idx = BALL_COLORS.findIndex(b => b.id === val);
+                        if (idx >= 0) setBallColorIndex(idx);
+                        break;
+                    }
+                    case 'cameraView': {
+                        const idx = CAMERA_VIEWS.findIndex(v => v.id === val);
+                        if (idx >= 0) setCameraView(idx, true);
+                        break;
+                    }
+                    case 'cameraMove': {
+                        const idx = CAMERA_MOVES.findIndex(m => m.id === val);
+                        if (idx >= 0) setCameraMove(idx);
+                        break;
+                    }
+                    case 'synth.wave':
+                        synthPatch.wave = val;
+                        if (syncSynthWaveUI) syncSynthWaveUI();
+                        break;
+                    case 'synth.note':
+                    case 'synth.cutoff':
+                    case 'synth.resonance':
+                    case 'synth.attack':
+                    case 'synth.decay':
+                    case 'synth.sustain':
+                    case 'synth.release': {
+                        const subKey = desc.id.slice('synth.'.length);
+                        const fn = synthSliderUpdaters.get(subKey);
+                        if (fn) fn(val, false);
+                        else synthPatch[subKey] = val;
+                        break;
+                    }
+                }
+            } finally {
+                suppressControlEcho--;
+            }
+        }
 
         const debug = {
             THREE,
@@ -4263,13 +4844,17 @@ export function mount(element, options = {}) {
             running = next;
             if (!running) {
                 if (rafId !== null) {
-                    cancelAnimationFrame(rafId);
+                    sched.cancelAnimationFrame(rafId);
                     rafId = null;
                 }
             } else {
-                lastFrameTime = performance.now();
+                lastFrameTime = sched.now();
                 animate();
             }
+        }
+
+        function isRunning() {
+            return running && !disposed;
         }
 
         function dispose() {
@@ -4278,17 +4863,19 @@ export function mount(element, options = {}) {
             running = false;
             abortController.abort();
             if (rafId !== null) {
-                cancelAnimationFrame(rafId);
+                sched.cancelAnimationFrame(rafId);
                 rafId = null;
             }
             if (inspectorAnimFrame !== null) {
-                cancelAnimationFrame(inspectorAnimFrame);
+                sched.cancelAnimationFrame(inspectorAnimFrame);
                 inspectorAnimFrame = null;
             }
             if (rebuildThrottle !== null) {
                 clearTimeout(rebuildThrottle);
                 rebuildThrottle = null;
             }
+            Object.values(labelFlashTimers).forEach(t => clearTimeout(t));
+            try { setInput(null); } catch {}
             try { stopReplay(); } catch {}
             try { if (isRecording) stopRecording(); } catch {}
             try { synthAllOff(); } catch {}
@@ -4330,7 +4917,7 @@ export function mount(element, options = {}) {
             } catch {}
             try { controls.dispose(); } catch {}
             try { renderer.dispose(); } catch {}
-            try { renderer.forceContextLoss(); } catch {}
+            try { if (typeof renderer.forceContextLoss === 'function') renderer.forceContextLoss(); } catch {}
             try { root.remove(); } catch {}
             if (ownsAudioContext && audioContext && typeof audioContext.close === 'function') {
                 audioContext.close().catch(() => {});
@@ -4344,22 +4931,30 @@ export function mount(element, options = {}) {
         // Create control tiles
         createTiles();
 
-        // Start with clean membrane (no default actuators/collectors)
+        // Apply optional initial host audio input and initial parameter values
+        if (options.input) {
+            setInput(options.input);
+        }
+        if (options.params && typeof options.params === 'object') {
+            setControl(options.params);
+        }
+
         animate();
 
-        console.log('🌊 rmix-BAE: Membrane Physics Audio Environment');
-        console.log('');
-        console.log('Controls:');
-        console.log('  Click          - Add actuator (solid sphere)');
-        console.log('  Shift+Click    - Add collector (wireframe sphere)');
-        console.log('  F              - Load audio file');
-        console.log('  D              - Demo mode (sine waves)');
-        console.log('  R              - Reset membrane');
-        console.log('  C              - Clear actuators');
-        console.log('  M              - Clear collectors');
-        console.log('');
-        console.log('Actuators drive the membrane (audio → force)');
-        console.log('Collectors sample the membrane (velocity → audio)');
-
-        return { debug, setRunning, resize: handleResize, dispose };
+        return {
+            controls: BRANE_CONTROLS,
+            groups: BRANE_TILE_GROUPS,
+            oscAddressSpace: (prefix = oscPrefix) => buildOscAddressSpace(prefix),
+            set: setControl,
+            get: getControlValue,
+            getParams: getValues,
+            getValues,
+            trigger: triggerControl,
+            setInput,
+            setRunning,
+            isRunning,
+            resize: handleResize,
+            dispose,
+            debug,
+        };
 }
