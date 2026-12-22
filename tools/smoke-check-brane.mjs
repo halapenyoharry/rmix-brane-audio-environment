@@ -342,6 +342,35 @@ async function run() {
     assert.equal(Math.round(wideCheck.kbTop), 8, 'Keyboard must sit inline in top row on wide desktop viewport');
     assert.ok(wideCheck.hideRight >= 1700 && wideCheck.hideBottom >= 800, 'hide-tools button must sit in lower-right corner');
 
+    // Short desktop viewport (1540x530, e.g. with Chrome tab-share banner open): zero tile overlaps on lower-left
+    await cdp.send(
+      'Emulation.setDeviceMetricsOverride',
+      { width: 1540, height: 530, deviceScaleFactor: 1, mobile: false },
+      sessionId,
+    );
+    await sleep(120);
+    const shortOverlaps = await cdp.evalInPage(
+      sessionId,
+      `(() => {
+        const rects = Array.from(document.querySelectorAll('.brane-controls .control-tile')).map(el => {
+          const r = el.getBoundingClientRect();
+          return { id: el.dataset.tile, left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        });
+        const ov = [];
+        for (let i = 0; i < rects.length; i++) {
+          for (let j = i + 1; j < rects.length; j++) {
+            const a = rects[i], b = rects[j];
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+                Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) {
+              ov.push(a.id + ' vs ' + b.id);
+            }
+          }
+        }
+        return ov;
+      })()`,
+    );
+    assert.deepEqual(shortOverlaps, [], `Tiles overlap on short 1540x530 viewport: ${shortOverlaps.join(', ')}`);
+
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
       { width: 1120, height: 800, deviceScaleFactor: 1, mobile: false },

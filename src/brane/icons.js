@@ -29,7 +29,7 @@ const LUCIDE_BODIES = {
     'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49m-6.41-.679a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20"/>',
 };
 
-export function renderIconSvg(name, size = 20) {
+export function renderIconSvg(name, size = 25) {
     const body = LUCIDE_BODIES[name] || LUCIDE_BODIES.hexagon;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:block;pointer-events:none">${body}</svg>`;
 }
@@ -56,7 +56,7 @@ function ballPaint(ballEntry, uid = 'g') {
  * - 'center': 1 ball directly in the center of the sheet
  * - 'remove': ball lifted/cleared with a small cross (removes balls without resetting waves)
  */
-export function renderBallPresetSvg(kind, ballEntry, size = 22) {
+export function renderBallPresetSvg(kind, ballEntry, size = 28) {
     const { defs, fill, stroke } = ballPaint(ballEntry, kind);
     const sheet = '<rect x="5" y="5" width="14" height="14" rx="1" fill="none" stroke="rgba(0,229,255,0.32)" stroke-width="1.2"/>';
     if (kind === 'corners') {
@@ -79,7 +79,7 @@ export function renderBallPresetSvg(kind, ballEntry, size = 22) {
  * - 'mallet': sphere strikes downward across an air gap into a dented sheet (lifts free)
  * - 'force': floating sphere radiating contactless pressure arcs onto a wave below
  */
-export function renderCouplingSvg(modeId, ballEntry, size = 26) {
+export function renderCouplingSvg(modeId, ballEntry, size = 32) {
     const { defs, fill, stroke } = ballPaint(ballEntry, `cpl-${modeId}`);
     const sheetColor = '#00e5ff';
     let body = '';
@@ -119,7 +119,7 @@ export function renderCouplingSvg(modeId, ballEntry, size = 26) {
  * - 'free': open ends heaving freely up and down without clamping
  * - 'infinite': waves travelling outward past open absorbing edges
  */
-export function renderBoundarySvg(modeId, size = 24) {
+export function renderBoundarySvg(modeId, size = 29) {
     let body = '';
     if (modeId === 'fixed') {
         body = `

@@ -1,23 +1,48 @@
 {
-  "name": "rmix-bane-audio-environment",
-  "version": "0.1.0",
-  "description": "Membrane physics audio processor with JACK integration",
-  "main": "jack-websocket-bridge.js",
+  "name": "rmix-brane-audio-environment",
+  "version": "0.2.0",
+  "description": "2D membrane wave-equation audio and visual environment — mountable ES module and standalone host",
+  "type": "module",
+  "main": "./src/brane/index.js",
+  "types": "./src/brane/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/brane/index.d.ts",
+      "import": "./src/brane/index.js"
+    },
+    "./brane": {
+      "types": "./src/brane/index.d.ts",
+      "import": "./src/brane/index.js"
+    },
+    "./membrane-modes": {
+      "import": "./membrane-modes/index.js"
+    }
+  },
   "scripts": {
     "bridge": "node jack-websocket-bridge.js",
-    "test": "node --test test/membrane-physics.test.mjs test/dev-server.test.mjs membrane-modes/tests/*.test.js",
+    "test": "node --test test/brane-mount.test.mjs test/membrane-physics.test.mjs test/dev-server.test.mjs",
+    "smoke": "node tools/smoke-check-brane.mjs",
     "dev": "node tools/dev-server.mjs --host 0.0.0.0 --port 48001"
   },
   "keywords": [
     "audio",
     "physics",
-    "jack",
-    "websocket",
-    "membrane"
+    "osc",
+    "web-audio",
+    "membrane",
+    "cymatics"
   ],
-  "author": "Harold",
+  "author": "Harold Young",
   "license": "MIT",
-  "dependencies": {
+  "peerDependencies": {
+    "three": ">=0.150.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
+  },
+  "optionalDependencies": {
     "ws": "^8.14.0"
   }
 }

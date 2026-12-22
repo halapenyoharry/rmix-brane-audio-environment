@@ -431,6 +431,10 @@ export function mount(element, options = {}) {
                 antialias: true,
                 canvas: doc.createElement('canvas')
             });
+        // Preserve Midnight Alaska (#0a0e27) and shader sweep identically across Three r150 and r155+/0.184+
+        if ('outputColorSpace' in renderer && THREE.LinearSRGBColorSpace) {
+            renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+        }
         renderer.setSize(getWidth(), getHeight());
         canvasHost.appendChild(renderer.domElement);
 
@@ -591,10 +595,12 @@ export function mount(element, options = {}) {
         }, { signal });
 
         // Neutral lighting so chosen sphere colors stay true alongside midnight background
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.48);
+        // Three r155+ removed legacy light units (dividing Phong diffuse by PI), so scale cleanly on newer Three builds
+        const lightUnitScale = (Number.parseInt(THREE.REVISION, 10) >= 155) ? Math.PI : 1;
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.48 * lightUnitScale);
         scene.add(ambientLight);
 
-        const directionalLight = new THREE.DirectionalLight(0xe2f1ff, 0.68);
+        const directionalLight = new THREE.DirectionalLight(0xe2f1ff, 0.68 * lightUnitScale);
         directionalLight.position.set(100, 100, 50);
         scene.add(directionalLight);
 
@@ -796,10 +802,17 @@ export function mount(element, options = {}) {
         let micActive = false;
 
         // Demo loops (kick first as the clearest transient probe for the membrane)
+        // Static URL literals so Vite / Rollup web builds (e.g. Exoskeleton on Cloudflare Pages) bundle the WAV assets automatically
         let loopAudioElement = null;
         let loopAudioSource = null; // Track if we've created source
         let currentLoopIndex = 0;
         const demoLoops = ['kick.wav', 'drums.wav', 'snare.wav', 'bass.wav'];
+        const DEMO_LOOP_URLS = {
+            'kick.wav': new URL('../../demo-loops/kick.wav', import.meta.url).href,
+            'drums.wav': new URL('../../demo-loops/drums.wav', import.meta.url).href,
+            'snare.wav': new URL('../../demo-loops/snare.wav', import.meta.url).href,
+            'bass.wav': new URL('../../demo-loops/bass.wav', import.meta.url).href,
+        };
 
         // Actuator ball color palette
         const BALL_COLORS = [
@@ -1209,7 +1222,7 @@ export function mount(element, options = {}) {
             if (hideTile) {
                 const visual = hideTile.querySelector('.param-visual');
                 if (visual && visual.button && visual.button.iconEl) {
-                    visual.button.iconEl.innerHTML = renderIconSvg(controlsHidden ? 'eye-off' : 'eye', 16);
+                    visual.button.iconEl.innerHTML = renderIconSvg(controlsHidden ? 'eye-off' : 'eye', 20);
                 }
             }
             setTileLabel('hide-tools', controlsHidden ? 'Show Tools' : 'Hide Tools');
@@ -1776,7 +1789,7 @@ export function mount(element, options = {}) {
                 splitter.connect(rightAnalyser, 1);
             }
 
-            loopAudioElement.src = new URL('../../demo-loops/' + loopFile, import.meta.url).href;
+            loopAudioElement.src = DEMO_LOOP_URLS[loopFile] || new URL('../../demo-loops/' + loopFile, import.meta.url).href;
             loopAudioElement.play();
 
             audioEnabled = true;
@@ -3120,8 +3133,12 @@ export function mount(element, options = {}) {
 
         function computeDefaultPositions(W, H) {
             const bY = Math.max(300, H - 54);
-            // 5 sound-source tiles (46px each, 1px touching gap -> 234px tall), 14px companion gap above clear-all
-            const sY = Math.max(264, bY - 14 - 234);
+            // When viewport height is shorter than 570px (e.g. Chrome tab-sharing banner open),
+            // tuck the last 2 sound-source tiles into a touching second column at x=55 so nothing overlaps clear-all
+            const compactLeft = H < 570;
+            const sY = compactLeft
+                ? Math.max(264, bY - 12 - 140)
+                : Math.max(264, bY - 14 - 234);
             // Top-right instruments: inline on y=8 when wide (>=1635), stepped cleanly to y=100 on narrower panes
             const instInline = W >= 1635;
             const instY = instInline ? 8 : 100;
@@ -3155,12 +3172,12 @@ export function mount(element, options = {}) {
                 'keyboard':         { x: kbX,    y: instY },
                 'synth-pad':        { x: synthX, y: instY },
 
-                // Group 5: Sound Sources (left column, touching vertically)
-                'tab-capture':      { x: 8, y: sY },
-                'file-input':       { x: 8, y: sY + 47 },
-                'mic-input':        { x: 8, y: sY + 94 },
-                'demo-sine':        { x: 8, y: sY + 141 },
-                'demo-loops':       { x: 8, y: sY + 188 },
+                // Group 5: Sound Sources (left column, touching; 2-column L-fold on short <570px viewports)
+                'tab-capture':      { x: 8,                       y: sY },
+                'file-input':       { x: 8,                       y: sY + 47 },
+                'mic-input':        { x: 8,                       y: sY + 94 },
+                'demo-sine':        { x: compactLeft ? 55 : 8,    y: compactLeft ? sY + 47 : sY + 141 },
+                'demo-loops':       { x: compactLeft ? 55 : 8,    y: compactLeft ? sY + 94 : sY + 188 },
 
                 // Bottom-left companions + Group 6: Motion & Camera Drift (touching)
                 'clear-all':        { x: 8,   y: bY },
@@ -3357,7 +3374,7 @@ export function mount(element, options = {}) {
 
             const iconEl = doc.createElement('span');
             iconEl.style.cssText = 'display:flex;align-items:center;justify-content:center;pointer-events:none;';
-            const iconSize = tileData.id === 'hide-tools' ? 16 : 20;
+            const iconSize = tileData.id === 'hide-tools' ? 20 : 25;
             const initIcon = (tileData.id === 'hide-tools' && controlsHidden) ? 'eye-off' : tileData.icon;
             iconEl.innerHTML = renderIconSvg(initIcon, iconSize);
             button.appendChild(iconEl);
@@ -3448,7 +3465,7 @@ export function mount(element, options = {}) {
             if (tileData.action === 'cyclePalette') {
                 button.classList.add('palette-btn');
                 const sw = doc.createElement('div');
-                sw.style.cssText = 'width: 72%; height: 48%; border-radius: 4px; pointer-events: none;';
+                sw.style.cssText = 'width: 78%; height: 56%; border-radius: 4px; pointer-events: none;';
                 sw.style.background = paletteCss(PALETTES[paletteIndex]);
                 iconEl.appendChild(sw);
                 button.paletteSwatch = sw;
@@ -3462,7 +3479,7 @@ export function mount(element, options = {}) {
                 button.classList.add('ball-color-btn');
                 const entry = BALL_COLORS[ballColorIndex];
                 const sw = doc.createElement('div');
-                sw.style.cssText = 'width: 22px; height: 22px; border-radius: 50%; pointer-events: none; box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);';
+                sw.style.cssText = 'width: 26px; height: 26px; border-radius: 50%; pointer-events: none; box-shadow: 0 0 8px rgba(0, 0, 0, 0.5);';
                 sw.style.background = ballColorSwatchCss(entry);
                 iconEl.appendChild(sw);
                 button.ballSwatch = sw;
@@ -3473,7 +3490,7 @@ export function mount(element, options = {}) {
             } else if (tileData.action === 'clearActuators') {
                 iconEl.innerHTML = renderBallPresetSvg('remove', BALL_COLORS[ballColorIndex]);
             } else {
-                iconEl.innerHTML = renderIconSvg(tileData.icon, 20);
+                iconEl.innerHTML = renderIconSvg(tileData.icon, 25);
             }
 
             button.addEventListener('click', () => {

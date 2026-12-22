@@ -1,5 +1,6 @@
 export const REVISION: string;
 export const DoubleSide: number;
+export const LinearSRGBColorSpace: string | undefined;
 export const MOUSE: { readonly ROTATE: number; readonly DOLLY: number; readonly PAN: number; readonly LEFT: number; readonly MIDDLE: number; readonly RIGHT: number };
 export const TOUCH: { readonly ROTATE: number; readonly PAN: number; readonly DOLLY_PAN: number; readonly DOLLY_ROTATE: number };
 
@@ -208,6 +209,7 @@ export class Raycaster {
 
 export class WebGLRenderer {
   domElement: HTMLCanvasElement;
+  outputColorSpace?: string;
   constructor(parameters?: { antialias?: boolean; alpha?: boolean; canvas?: HTMLCanvasElement });
   setPixelRatio(value: number): void;
   setSize(width: number, height: number, updateStyle?: boolean): void;
